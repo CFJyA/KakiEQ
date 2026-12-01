@@ -1223,60 +1223,54 @@ namespace KakiEQ_WinUI.Helpers
             });
         }
 
+        private readonly struct ParsedTrackHarmonic
+        {
+            public readonly Track Track;
+            public readonly bool HasKey;
+            public readonly int Num;
+            public readonly char Letter;
+            public readonly double Bpm;
+
+            public ParsedTrackHarmonic(Track t)
+            {
+                Track = t;
+                HasKey = TryParseCamelot(t.CamelotKey, out Num, out Letter);
+                Bpm = t.Bpm;
+            }
+        }
+
         /// <summary>
         /// Algoritmo de Ordenamiento Armónico (Regla de DJing de la Rueda Camelot):
-        /// Reordena la lista colocando consecutivamente pistas compatibles:
-        /// - Misma clave (ej. 8A -> 8A)
-        /// - Cambio de modo relativo mayor/menor (ej. 8A -> 8B)
-        /// - Paso armónico adyacente (+1 o -1 en la rueda, ej. 8A -> 9A o 8A -> 7A)
-        /// Desempata buscando la transición de BPM más suave.
+        /// Pre-analiza claves Camelot una sola vez O(N) y optimiza hasta la ventana activa de 100 pistas
+        /// en milisegundos sin congelar la UI en bibliotecas grandes.
         /// </summary>
         public static List<Track> SortTracksHarmonically(IEnumerable<Track> tracks)
         {
-            var list = tracks?.ToList() ?? new List<Track>();
-            if (list.Count <= 1)
-                return list;
+            var raw = tracks?.Where(t => t != null).ToList() ?? new List<Track>();
+            if (raw.Count <= 1)
+                return raw;
 
-            var remaining = new List<Track>(list);
-            var result = new List<Track>(list.Count);
+            var startTrack = raw
+                .Select(t => new ParsedTrackHarmonic(t))
+                .OrderBy(p => p.HasKey ? 0 : 1)
+                .ThenBy(p => p.HasKey ? p.Num : 99)
+                .ThenBy(p => p.Bpm > 0 ? p.Bpm : 999)
+                .First().Track;
 
-            // Elegir pista inicial: la que tenga menor número en la rueda (o primera con clave válida) y menor BPM para progresión natural
-            var startTrack = remaining
-                .OrderBy(t => TryParseCamelot(t.CamelotKey, out int num, out _) ? 0 : 1)
-                .ThenBy(t => TryParseCamelot(t.CamelotKey, out int num, out _) ? num : 99)
-                .ThenBy(t => t.Bpm > 0 ? t.Bpm : 999)
-                .First();
-
-            remaining.Remove(startTrack);
-            result.Add(startTrack);
-
-            while (remaining.Count > 0)
+            var rest = new List<Track>(raw.Count - 1);
+            bool skipped = false;
+            foreach (var t in raw)
             {
-                var current = result[result.Count - 1];
-                bool curHasKey = TryParseCamelot(current.CamelotKey, out int curNum, out char curLetter);
-                double curBpm = current.Bpm > 0 ? current.Bpm : 120.0;
-
-                Track? bestNext = null;
-                double bestCost = double.MaxValue;
-
-                foreach (var candidate in remaining)
+                if (!skipped && ReferenceEquals(t, startTrack))
                 {
-                    double cost = ComputeHarmonicTransitionCost(
-                        curHasKey, curNum, curLetter, curBpm,
-                        candidate);
-
-                    if (cost < bestCost)
-                    {
-                        bestCost = cost;
-                        bestNext = candidate;
-                    }
+                    skipped = true;
+                    continue;
                 }
-
-                bestNext ??= remaining[0];
-                remaining.Remove(bestNext);
-                result.Add(bestNext);
+                rest.Add(t);
             }
 
+            var result = new List<Track>(raw.Count) { startTrack };
+            result.AddRange(SortUpcomingQueueHarmonically(startTrack, rest));
             return result;
         }
 
@@ -1285,44 +1279,97 @@ namespace KakiEQ_WinUI.Helpers
         /// </summary>
         public static List<Track> SortUpcomingQueueHarmonically(Track? anchorTrack, IEnumerable<Track> upcomingTracks)
         {
-            var remaining = upcomingTracks?
+            var raw = upcomingTracks?
                 .Where(t => t != null && !t.IsDiscHeader)
                 .ToList() ?? new List<Track>();
 
-            if (remaining.Count <= 1)
-                return remaining;
+            if (raw.Count <= 1)
+                return raw;
 
             if (anchorTrack == null)
-                return SortTracksHarmonically(remaining);
+                return SortTracksHarmonically(raw);
 
-            var result = new List<Track>(remaining.Count);
-            Track current = anchorTrack;
-
-            while (remaining.Count > 0)
+            var remaining = new List<ParsedTrackHarmonic>(raw.Count);
+            foreach (var t in raw)
             {
-                bool curHasKey = TryParseCamelot(current.CamelotKey, out int curNum, out char curLetter);
-                double curBpm = current.Bpm > 0 ? current.Bpm : 120.0;
+                remaining.Add(new ParsedTrackHarmonic(t));
+            }
 
-                Track? bestNext = null;
+            var result = new List<Track>(raw.Count);
+            var cur = new ParsedTrackHarmonic(anchorTrack);
+
+            // En colas masivas (ej. biblioteca de 2,000+ pistas), optimizar al instante la ventana próxima (100 pistas ≈ <2 ms)
+            int maxOptimize = remaining.Count > 120 ? 100 : remaining.Count;
+
+            while (remaining.Count > 0 && result.Count < maxOptimize)
+            {
+                double curBpm = cur.Bpm > 0 ? cur.Bpm : 120.0;
+                int bestIdx = 0;
                 double bestCost = double.MaxValue;
 
-                foreach (var candidate in remaining)
+                for (int i = 0; i < remaining.Count; i++)
                 {
-                    double cost = ComputeHarmonicTransitionCost(curHasKey, curNum, curLetter, curBpm, candidate);
+                    double cost = ComputeHarmonicTransitionCostParsed(cur.HasKey, cur.Num, cur.Letter, curBpm, remaining[i]);
                     if (cost < bestCost)
                     {
                         bestCost = cost;
-                        bestNext = candidate;
+                        bestIdx = i;
                     }
                 }
 
-                bestNext ??= remaining[0];
-                remaining.Remove(bestNext);
-                result.Add(bestNext);
-                current = bestNext;
+                var best = remaining[bestIdx];
+                // O(1) swap-and-pop removal instead of O(N) List.Remove shift
+                int lastIdx = remaining.Count - 1;
+                remaining[bestIdx] = remaining[lastIdx];
+                remaining.RemoveAt(lastIdx);
+
+                result.Add(best.Track);
+                cur = best;
+            }
+
+            if (remaining.Count > 0)
+            {
+                for (int i = 0; i < remaining.Count; i++)
+                {
+                    result.Add(remaining[i].Track);
+                }
             }
 
             return result;
+        }
+
+        private static double ComputeHarmonicTransitionCostParsed(
+            bool curHasKey, int curNum, char curLetter, double curBpm,
+            in ParsedTrackHarmonic cand)
+        {
+            double candBpm = cand.Bpm > 0 ? cand.Bpm : curBpm;
+
+            double directDiff = Math.Abs(curBpm - candBpm);
+            double halfDiff = Math.Abs(curBpm - candBpm * 0.5);
+            double doubleDiff = Math.Abs(curBpm - candBpm * 2.0);
+            double minBpmDelta = Math.Min(directDiff, Math.Min(halfDiff + 1.5, doubleDiff + 1.5));
+            double bpmDiff = minBpmDelta <= 6.0
+                ? (minBpmDelta / 100.0)
+                : (0.06 + (minBpmDelta - 6.0) / 45.0);
+
+            if (!curHasKey || !cand.HasKey)
+            {
+                return 100.0 + bpmDiff;
+            }
+
+            int wheelDist = CircularDistance12(curNum, cand.Num);
+            bool sameMode = curLetter == cand.Letter;
+
+            if (wheelDist == 0 && sameMode) return 0.0 + bpmDiff;
+            if (wheelDist == 0) return 1.0 + bpmDiff;
+            if (wheelDist == 1 && sameMode)
+            {
+                int forwardStep = (curNum % 12) + 1;
+                return 1.1 + (cand.Num == forwardStep ? 0.0 : 0.15) + bpmDiff;
+            }
+            if (wheelDist == 1) return 3.0 + bpmDiff;
+            if (wheelDist == 2 && sameMode) return 4.0 + bpmDiff;
+            return 10.0 + wheelDist * 2.0 + (sameMode ? 0.0 : 0.5) + bpmDiff;
         }
 
         /// <summary>

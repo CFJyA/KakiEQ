@@ -686,10 +686,16 @@ namespace KakiEQ_WinUI.ViewModels
             }
 
             var lrcRaw = await Services.Audio.LrcService.LoadRawLrcForTrackAsync(track);
+            if (!ReferenceEquals(CurrentTrack, track) && CurrentTrack?.FilePath != track.FilePath)
+                return;
+
             var parsed = Services.Audio.LrcService.Parse(lrcRaw);
 
             _dispatcherQueue.TryEnqueue(() =>
             {
+                if (!ReferenceEquals(CurrentTrack, track) && CurrentTrack?.FilePath != track.FilePath)
+                    return;
+
                 CurrentLyricsLines.Clear();
                 _activeLyricIndex = -1;
                 foreach (var line in parsed)
@@ -978,22 +984,42 @@ namespace KakiEQ_WinUI.ViewModels
                 OnPropertyChanged(nameof(AudioTechInfoVisibility));
             }
 
-            // Extract via TagLib + BASS DSP fallback on a background thread so playback start never stutters on the 120 FPS UI thread
-            _ = Task.Run(async () =>
+            // Extract via TagLib + BASS DSP fallback on a background thread and mutate Track properties strictly on the UI thread
+            _ = Task.Run(() =>
             {
-                AudioTechnicalInfoHelper.EnsureTrackTechnicalInfo(track);
-                await _dbService.SaveHarmonicDataBatchAsync(new[] { track });
+                var snapshot = AudioTechnicalInfoHelper.ExtractTechnicalSnapshot(track);
+                bool changed = !string.Equals(track.AudioFormat, snapshot.AudioFormat, StringComparison.Ordinal)
+                    || track.Bitrate != snapshot.Bitrate
+                    || track.BitsPerSample != snapshot.BitsPerSample
+                    || Math.Abs((track.BaseDecibels ?? 0.0) - snapshot.BaseDecibels) > 0.01
+                    || Math.Abs(track.Bpm - snapshot.Bpm) > 0.01
+                    || !string.Equals(track.CamelotKey, snapshot.CamelotKey, StringComparison.Ordinal);
 
                 _dispatcherQueue.TryEnqueue(() =>
                 {
+                    track.AudioFormat = snapshot.AudioFormat;
+                    track.Bitrate = snapshot.Bitrate;
+                    track.BitsPerSample = snapshot.BitsPerSample;
+                    if (Math.Abs(snapshot.BaseDecibels) > 0.01 || track.BaseDecibels == null)
+                    {
+                        track.BaseDecibels = snapshot.BaseDecibels;
+                    }
+                    if (snapshot.Bpm > 0) track.Bpm = snapshot.Bpm;
+                    if (!string.IsNullOrEmpty(snapshot.CamelotKey)) track.CamelotKey = snapshot.CamelotKey;
+
                     if (CurrentTrack == track)
                     {
-                        CurrentTrackAudioFormat = AudioTechnicalInfoHelper.FormatFormat(track.AudioFormat);
-                        CurrentTrackBitDepth = AudioTechnicalInfoHelper.FormatBits(track.BitsPerSample);
-                        CurrentTrackBitrate = AudioTechnicalInfoHelper.FormatBitrate(track.Bitrate);
-                        CurrentTrackBaseDecibels = AudioTechnicalInfoHelper.FormatDecibels(track.BaseDecibels);
-                        CurrentTrackCamelotKey = AudioTechnicalInfoHelper.FormatCamelotKey(track.CamelotKey);
+                        CurrentTrackAudioFormat = AudioTechnicalInfoHelper.FormatFormat(snapshot.AudioFormat);
+                        CurrentTrackBitDepth = AudioTechnicalInfoHelper.FormatBits(snapshot.BitsPerSample);
+                        CurrentTrackBitrate = AudioTechnicalInfoHelper.FormatBitrate(snapshot.Bitrate);
+                        CurrentTrackBaseDecibels = AudioTechnicalInfoHelper.FormatDecibels(track.BaseDecibels ?? snapshot.BaseDecibels);
+                        CurrentTrackCamelotKey = AudioTechnicalInfoHelper.FormatCamelotKey(snapshot.CamelotKey);
                         OnPropertyChanged(nameof(AudioTechInfoVisibility));
+                    }
+
+                    if (changed)
+                    {
+                        _ = _dbService.SaveHarmonicDataBatchAsync(new[] { track });
                     }
                 });
             });
@@ -1626,11 +1652,6 @@ namespace KakiEQ_WinUI.ViewModels
             CurrentTrack = track;
             RecordAutomixHistory(track);
 
-            if (contextQueue != null && IsHarmonicAutomix)
-            {
-                ApplyHarmonicOrderToUpcomingQueue();
-            }
-
             double nextBpm = (CurrentQueue != null && CurrentQueueIndex >= 0 && CurrentQueueIndex + 1 < CurrentQueue.Count)
                 ? CurrentQueue[CurrentQueueIndex + 1].Bpm
                 : 0;
@@ -1638,6 +1659,7 @@ namespace KakiEQ_WinUI.ViewModels
 
             int myPlayGen = Interlocked.Increment(ref _playGeneration);
             Interlocked.Increment(ref _suppressSeekDepth);
+            HarmonicAnalysisHelper.SetBackgroundAnalysisPaused(true);
             try
             {
                 CurrentPositionSeconds = 0;
@@ -1665,14 +1687,15 @@ namespace KakiEQ_WinUI.ViewModels
                     }
                 }
 
-                await _audioEngine.LoadFileAsync(fileToPlay, isCrossfade);
-                if (myPlayGen != _playGeneration) return;
-
-                if (!isCrossfade)
+                if (isCrossfade)
                 {
-                    await _audioEngine.PlayAsync();
-                    if (myPlayGen != _playGeneration) return;
+                    await _audioEngine.LoadFileAsync(fileToPlay, isCrossfade: true);
                 }
+                else
+                {
+                    await _audioEngine.LoadAndPlayAsync(fileToPlay);
+                }
+                if (myPlayGen != _playGeneration) return;
 
                 double loadedDurationSecs = _audioEngine.TotalDuration.TotalSeconds;
                 double effectiveDurationSecs = track.Duration.TotalSeconds > 0
@@ -1686,8 +1709,12 @@ namespace KakiEQ_WinUI.ViewModels
             }
             finally
             {
+                HarmonicAnalysisHelper.SetBackgroundAnalysisPaused(false);
                 Interlocked.Decrement(ref _suppressSeekDepth);
             }
+
+            IsPlaying = true;
+            _timer.Start();
 
             if ((track.BaseDecibels == null || Math.Abs(track.BaseDecibels.Value) < 0.01) &&
                 Math.Abs(_audioEngine.CurrentNormalizationGainDb) >= 0.05f)
@@ -1695,9 +1722,6 @@ namespace KakiEQ_WinUI.ViewModels
                 track.BaseDecibels = Math.Round(_audioEngine.CurrentNormalizationGainDb, 1);
             }
             UpdateCurrentTrackTechnicalInfo();
-
-            IsPlaying = true;
-            _timer.Start();
 
             double recordDurationSecs = TotalDurationSeconds > 0
                 ? TotalDurationSeconds
@@ -1710,17 +1734,56 @@ namespace KakiEQ_WinUI.ViewModels
                 _homeVm?.OnTrackPlayedRealtime(track);
             }
 
+            // Ordenar cola Automix en segundo plano después de iniciar la reproducción para evitar bloqueos al hacer clic
+            bool deferredAutomix = false;
+            if (contextQueue != null && IsHarmonicAutomix && CurrentQueue != null && CurrentQueueIndex >= 0 && CurrentQueueIndex + 1 < CurrentQueue.Count - 1)
+            {
+                int startIdxSnapshot = CurrentQueueIndex + 1;
+                var upcomingSnapshot = CurrentQueue.Skip(startIdxSnapshot).ToList();
+                deferredAutomix = true;
+
+                _ = Task.Run(() =>
+                {
+                    var sorted = HarmonicAnalysisHelper.SortUpcomingQueueHarmonically(track, upcomingSnapshot);
+                    _dispatcherQueue.TryEnqueue(() =>
+                    {
+                        if (myPlayGen != _playGeneration || !IsHarmonicAutomix || CurrentQueue == null)
+                            return;
+
+                        int applyStart = CurrentQueueIndex + 1;
+                        for (int i = 0; i < sorted.Count && (applyStart + i) < CurrentQueue.Count; i++)
+                        {
+                            if (!ReferenceEquals(CurrentQueue[applyStart + i], sorted[i]))
+                            {
+                                CurrentQueue[applyStart + i] = sorted[i];
+                            }
+                        }
+
+                        if (applyStart < CurrentQueue.Count)
+                        {
+                            var nextTrack = CurrentQueue[applyStart];
+                            _audioEngine.SetTrackBpmContext(track.Bpm, nextTrack.Bpm);
+                            _audioEngine.PrewarmTrackAudioProfile(nextTrack.FilePath);
+                            if (IsKaraokeActive)
+                            {
+                                KaraokeService.PrioritizeTrack(nextTrack);
+                            }
+                        }
+                    });
+                });
+            }
+
             // Proactively prioritize next Karaoke separation only when Karaoke Mode is active,
             // while always pre-warming audio normalization/ramp profile for instant Crossfade.
             if (IsKaraokeActive)
             {
                 KaraokeService.PrioritizeTrack(track);
-                if (CurrentQueue != null && CurrentQueueIndex >= 0 && CurrentQueueIndex + 1 < CurrentQueue.Count)
+                if (!deferredAutomix && CurrentQueue != null && CurrentQueueIndex >= 0 && CurrentQueueIndex + 1 < CurrentQueue.Count)
                 {
                     KaraokeService.PrioritizeTrack(CurrentQueue[CurrentQueueIndex + 1]);
                 }
             }
-            if (CurrentQueue != null && CurrentQueueIndex >= 0 && CurrentQueueIndex + 1 < CurrentQueue.Count)
+            if (!deferredAutomix && CurrentQueue != null && CurrentQueueIndex >= 0 && CurrentQueueIndex + 1 < CurrentQueue.Count)
             {
                 _audioEngine.PrewarmTrackAudioProfile(CurrentQueue[CurrentQueueIndex + 1].FilePath);
             }

@@ -32,13 +32,13 @@ echo.
 echo [3/3] Firmando instalador Setup con certificado digital...
 set "SIGNTOOL=C:\Users\W11\.nuget\packages\microsoft.windows.sdk.buildtools\10.0.28000.2705\bin\10.0.28000.0\x64\signtool.exe"
 if exist "%SIGNTOOL%" (
-    "%SIGNTOOL%" sign /fd SHA256 /f "KakiEQ_WinUI\KakiEQ_TemporaryKey.pfx" /p "KakiEQ2026!" "installer\Output\KakiEQ_Setup_v2.0.exe"
+    "%SIGNTOOL%" sign /fd SHA256 /f "KakiEQ_WinUI\KakiEQ_TemporaryKey.pfx" /p "KakiEQ2026!" "installer\Output\KakiEQ_Setup_v2.0.1.exe"
 )
 
 echo.
 echo ==========================================================
 echo  ¡INSTALADOR LISTO!
-echo  Ubicacion: installer\Output\KakiEQ_Setup_v2.0.exe
+echo  Ubicacion: installer\Output\KakiEQ_Setup_v2.0.1.exe
 echo ==========================================================
 echo.
 pause

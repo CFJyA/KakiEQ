@@ -100,7 +100,12 @@ namespace KakiEQ_WinUI.Services.Audio
         private static readonly float[] FftSin1024 = BuildTrigSin(1024);
 
         private readonly ConcurrentDictionary<string, TrackAudioProfile> _trackAudioProfileCache = new(StringComparer.OrdinalIgnoreCase);
-        private readonly ConcurrentDictionary<string, byte> _prewarmingPaths = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<int, byte> _initializedPrimaryDevices = new();
+        private readonly object _prewarmLock = new();
+        private string? _pendingPrewarmPath;
+        private bool _prewarmWorkerRunning;
+        private long _loadRequestGeneration;
+        private CancellationTokenSource? _lateProfileCts;
 
         // Reference to current in-memory AI track data to prevent GC while playing
         private byte[]? _currentMemoryTrackData;
@@ -323,14 +328,21 @@ namespace KakiEQ_WinUI.Services.Audio
             return firstPhysical != -1 ? firstPhysical : -1;
         }
 
-        private void EnsurePrimaryPhysicalDeviceActive()
+        private int EnsurePrimaryPhysicalDeviceActive()
         {
             int primaryDev = _multiOutput.GetPrimaryPhysicalDeviceIndex();
             if (primaryDev > 0)
             {
-                Bass.Init(primaryDev, 48000, DeviceInitFlags.Default, IntPtr.Zero);
-                Bass.CurrentDevice = primaryDev;
+                if (_initializedPrimaryDevices.TryAdd(primaryDev, 1))
+                {
+                    Bass.Init(primaryDev, 48000, DeviceInitFlags.Default, IntPtr.Zero);
+                }
+                if (Bass.CurrentDevice != primaryDev)
+                {
+                    Bass.CurrentDevice = primaryDev;
+                }
             }
+            return primaryDev;
         }
 
         private void OnTrackEndSync(int handle, int channel, int data, IntPtr user)
@@ -385,9 +397,9 @@ namespace KakiEQ_WinUI.Services.Audio
             TrackCrossfadeTriggered?.Invoke(this, EventArgs.Empty);
         }
 
-        private TrackAudioProfile GetOrComputeTrackAudioProfile(string filePath)
+        private TrackAudioProfile GetOrComputeTrackAudioProfile(string filePath, CancellationToken ct = default)
         {
-            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
+            if (ct.IsCancellationRequested || string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath))
                 return new TrackAudioProfile(1.0f, 0f, 0.0, 0.0);
 
             if (_trackAudioProfileCache.TryGetValue(filePath, out var cached))
@@ -434,7 +446,7 @@ namespace KakiEQ_WinUI.Services.Audio
                         double scanIntroMax = Math.Min(2.5, totalSec * 0.25);
                         int introBlocks = (int)(scanIntroMax / 0.05);
                         Bass.ChannelSetPosition(dec, 0, PositionFlags.Bytes);
-                        for (int b = 0; b < introBlocks; b++)
+                        for (int b = 0; b < introBlocks && !ct.IsCancellationRequested; b++)
                         {
                             int read = Bass.ChannelGetData(dec, buf50, buf50.Length * sizeof(float));
                             if (read <= 0) break;
@@ -455,7 +467,7 @@ namespace KakiEQ_WinUI.Services.Audio
                     }
 
                     // 2. Detectar cola de silencio final (últimos 8.0 s)
-                    if (totalSec > 10.0)
+                    if (totalSec > 10.0 && !ct.IsCancellationRequested)
                     {
                         double scanTailSec = Math.Min(8.0, totalSec * 0.30);
                         double tailStart = Math.Max(0.0, totalSec - scanTailSec);
@@ -465,7 +477,8 @@ namespace KakiEQ_WinUI.Services.Audio
                             double curSec = tailStart;
                             double lastActiveSec = tailStart;
                             bool sawTailSignal = false;
-                            while (true)
+                            int maxTailBlocks = 220; // límite de seguridad (~11 s) ante metadatos VBR corruptos
+                            while (maxTailBlocks-- > 0 && !ct.IsCancellationRequested)
                             {
                                 int read = Bass.ChannelGetData(dec, buf50, buf50.Length * sizeof(float));
                                 if (read <= 0) break;
@@ -492,7 +505,7 @@ namespace KakiEQ_WinUI.Services.Audio
                                 }
                             }
 
-                            if (sawTailSignal)
+                            if (sawTailSignal && !ct.IsCancellationRequested)
                             {
                                 outroEndSec = Math.Min(totalSec, Math.Max(totalSec - 2.5, lastActiveSec + 0.20));
                             }
@@ -501,7 +514,7 @@ namespace KakiEQ_WinUI.Services.Audio
 
                     // 3. Medir sonoridad perceptual (-14 LUFS objetivo) si no hay ReplayGain o falta pico real
                     bool hasValidRg = !double.IsNaN(rgGain) && Math.Abs(rgGain) > 0.01;
-                    if (!hasValidRg || maxPeak <= 0.001f)
+                    if ((!hasValidRg || maxPeak <= 0.001f) && !ct.IsCancellationRequested)
                     {
                         double[] anchors = totalSec > 8.0 ? new[] { 0.22, 0.50, 0.74 } : new[] { 0.0 };
                         double winSec = totalSec > 8.0 ? 1.8 : Math.Max(0.5, totalSec);
@@ -516,12 +529,13 @@ namespace KakiEQ_WinUI.Services.Audio
 
                         foreach (double a in anchors)
                         {
+                            if (ct.IsCancellationRequested) break;
                             double startSec = totalSec > 8.0 ? Math.Clamp(totalSec * a - winSec * 0.5, 0.0, Math.Max(0.0, totalSec - 0.5)) : 0.0;
                             Bass.ChannelSetPosition(dec, Bass.ChannelSeconds2Bytes(dec, startSec), PositionFlags.Bytes);
                             Array.Clear(prevCh, 0, prevCh.Length);
 
                             int remainingFrames = (int)(winSec * sr);
-                            while (remainingFrames > 0)
+                            while (remainingFrames > 0 && !ct.IsCancellationRequested)
                             {
                                 int wantFrames = Math.Min(subBlockFrames, remainingFrames);
                                 int read = Bass.ChannelGetData(dec, subBuf, wantFrames * ch * sizeof(float));
@@ -591,6 +605,9 @@ namespace KakiEQ_WinUI.Services.Audio
                     Bass.StreamFree(dec);
                 }
             }
+
+            if (ct.IsCancellationRequested)
+                return new TrackAudioProfile(1.0f, 0f, 0.0, 0.0);
 
             float linear = MathF.Pow(10f, gainDb / 20f);
             if (maxPeak > 0.01f && maxPeak * linear > 0.96f)
@@ -874,52 +891,86 @@ namespace KakiEQ_WinUI.Services.Audio
 
         private int CreateBassAudioStream(string filePath, bool decodeOnly)
         {
-            BassFlags flags = BassFlags.Float | BassFlags.Prescan | (decodeOnly ? BassFlags.Decode : BassFlags.Default);
+            BassFlags flags = BassFlags.Float | (decodeOnly ? BassFlags.Decode : BassFlags.Default);
             int s = Bass.CreateStream(filePath, 0, 0, flags);
+            if (s == 0 && !decodeOnly && Bass.LastError == Errors.Init)
+            {
+                _initializedPrimaryDevices.Clear();
+                EnsurePrimaryPhysicalDeviceActive();
+                s = Bass.CreateStream(filePath, 0, 0, flags);
+            }
             if (s == 0)
             {
-                BassFlags fallback = BassFlags.Prescan | (decodeOnly ? BassFlags.Decode : BassFlags.Default);
+                BassFlags fallback = decodeOnly ? BassFlags.Decode : BassFlags.Default;
                 s = Bass.CreateStream(filePath, 0, 0, fallback);
             }
             return s;
         }
 
+        private void CancelPendingLateProfile()
+        {
+            var cts = Interlocked.Exchange(ref _lateProfileCts, null);
+            if (cts != null)
+            {
+                try { cts.Cancel(); } catch { }
+                try { cts.Dispose(); } catch { }
+            }
+        }
+
         public void PrewarmTrackAudioProfile(string? filePath)
         {
-            if (string.IsNullOrWhiteSpace(filePath) ||
-                _trackAudioProfileCache.ContainsKey(filePath) ||
-                !_prewarmingPaths.TryAdd(filePath, 1))
-            {
+            if (string.IsNullOrWhiteSpace(filePath) || _trackAudioProfileCache.ContainsKey(filePath))
                 return;
+
+            lock (_prewarmLock)
+            {
+                _pendingPrewarmPath = filePath;
+                if (_prewarmWorkerRunning)
+                    return;
+                _prewarmWorkerRunning = true;
             }
 
             _ = Task.Run(() =>
             {
-                try
+                while (true)
                 {
-                    if (File.Exists(filePath))
+                    string? nextPath;
+                    lock (_prewarmLock)
                     {
-                        GetOrComputeTrackAudioProfile(filePath);
+                        nextPath = _pendingPrewarmPath;
+                        _pendingPrewarmPath = null;
+                        if (string.IsNullOrWhiteSpace(nextPath))
+                        {
+                            _prewarmWorkerRunning = false;
+                            return;
+                        }
                     }
-                }
-                catch { }
-                finally
-                {
-                    _prewarmingPaths.TryRemove(filePath, out _);
+
+                    try
+                    {
+                        if (!_trackAudioProfileCache.ContainsKey(nextPath) && File.Exists(nextPath))
+                        {
+                            GetOrComputeTrackAudioProfile(nextPath);
+                        }
+                    }
+                    catch { }
                 }
             });
         }
 
-        private void ApplyLateTrackAudioProfileAsync(string filePath, int targetStream)
+        private void ApplyLateTrackAudioProfileAsync(string filePath, int targetStream, CancellationToken ct = default)
         {
             _ = Task.Run(() =>
             {
                 try
                 {
-                    var profile = GetOrComputeTrackAudioProfile(filePath);
+                    if (ct.IsCancellationRequested) return;
+                    var profile = GetOrComputeTrackAudioProfile(filePath, ct);
+                    if (ct.IsCancellationRequested) return;
+
                     lock (_lock)
                     {
-                        if (_stream != targetStream || _currentLoadedFilePath != filePath)
+                        if (ct.IsCancellationRequested || _stream != targetStream || _currentLoadedFilePath != filePath)
                             return;
 
                         _currentNormalizationLinear = profile.LinearGain;
@@ -1084,27 +1135,69 @@ namespace KakiEQ_WinUI.Services.Audio
 
         public Task LoadFileAsync(string filePath)
         {
-            return LoadFileAsync(filePath, isCrossfade: false);
+            return LoadFileAsync(filePath, isCrossfade: false, autoPlay: false);
         }
 
-        public Task LoadFileAsync(string filePath, bool isCrossfade)
+        public Task LoadAndPlayAsync(string filePath)
         {
+            return LoadFileAsync(filePath, isCrossfade: false, autoPlay: true);
+        }
+
+        public Task LoadFileAsync(string filePath, bool isCrossfade, bool autoPlay = false)
+        {
+            long reqGen = Interlocked.Increment(ref _loadRequestGeneration);
+            CancelPendingLateProfile();
+
+            if (string.IsNullOrWhiteSpace(filePath))
+                return Task.CompletedTask;
+
             return Task.Run(() =>
             {
+                if (reqGen != Volatile.Read(ref _loadRequestGeneration))
+                    return;
+
+                // Nunca bloquear el inicio de reproducción calculando LUFS/ReplayGain o escaneando colas de silencio:
+                // usar el perfil cacheado si existe y, si no, reproducir de inmediato con perfil neutro
+                // aplicando ganancia y punto exacto de crossfade en segundo plano.
                 bool hasCachedProfile = _trackAudioProfileCache.TryGetValue(filePath, out var profile);
                 if (!hasCachedProfile)
                 {
-                    profile = isCrossfade
-                        ? new TrackAudioProfile(1.0f, 0f, 0.0, 0.0)
-                        : GetOrComputeTrackAudioProfile(filePath);
+                    profile = new TrackAudioProfile(1.0f, 0f, 0.0, 0.0);
+                }
+
+                // Abrir el stream BASS fuera de _lock para evitar contención por E/S o decodificación
+                bool exclusiveSnapshot = Volatile.Read(ref _wasapiExclusiveEnabled);
+                int primaryDevSnapshot = exclusiveSnapshot ? 0 : EnsurePrimaryPhysicalDeviceActive();
+                int preOpenedStream = CreateBassAudioStream(filePath, decodeOnly: exclusiveSnapshot);
+
+                if (reqGen != Volatile.Read(ref _loadRequestGeneration))
+                {
+                    if (preOpenedStream != 0) Bass.StreamFree(preOpenedStream);
+                    return;
                 }
 
                 lock (_lock)
                 {
-                    if (!_wasapiExclusiveEnabled)
+                    if (reqGen != Volatile.Read(ref _loadRequestGeneration))
                     {
-                        EnsurePrimaryPhysicalDeviceActive();
+                        if (preOpenedStream != 0) Bass.StreamFree(preOpenedStream);
+                        return;
+                    }
+
+                    bool currentExclusive = _wasapiExclusiveEnabled;
+                    int currentPrimaryDev = currentExclusive ? 0 : EnsurePrimaryPhysicalDeviceActive();
+                    if (!currentExclusive)
+                    {
                         DisposeExclusiveOutLocked();
+                    }
+
+                    if (currentExclusive != exclusiveSnapshot || (!currentExclusive && currentPrimaryDev != primaryDevSnapshot))
+                    {
+                        if (preOpenedStream != 0)
+                        {
+                            Bass.StreamFree(preOpenedStream);
+                        }
+                        preOpenedStream = CreateBassAudioStream(filePath, decodeOnly: currentExclusive);
                     }
 
                     _currentLoadedFilePath = filePath;
@@ -1124,7 +1217,7 @@ namespace KakiEQ_WinUI.Services.Audio
                     StopAndFreeFadingOutStreamLocked();
 
                     // STUDIO EQUAL-POWER (+ OPTIONAL STEM-MORPHING) CROSSFADE
-                    if (shouldCrossfade)
+                    if (shouldCrossfade && preOpenedStream != 0)
                     {
                         int oldStream = _stream;
                         double oldTotalSec = TotalDuration.TotalSeconds;
@@ -1133,7 +1226,7 @@ namespace KakiEQ_WinUI.Services.Audio
                         int crossfadeMs = (int)Math.Round(Math.Clamp(effectiveCrossSec, 0.8, 10.0) * 1000.0);
 
                         float currentOldVol;
-                        if (_wasapiExclusiveEnabled && _exclusiveOut != null)
+                        if (currentExclusive && _exclusiveOut != null)
                         {
                             currentOldVol = _exclusiveNewGain > 0 ? _exclusiveNewGain : _multiOutput.GetPrimaryDeviceEffectiveVolume();
                         }
@@ -1145,65 +1238,67 @@ namespace KakiEQ_WinUI.Services.Audio
                         if (_endSyncHandle != 0) { Bass.ChannelRemoveSync(oldStream, _endSyncHandle); _endSyncHandle = 0; }
                         if (_crossfadeSyncHandle != 0) { Bass.ChannelRemoveSync(oldStream, _crossfadeSyncHandle); _crossfadeSyncHandle = 0; }
 
-                        int newStream = CreateBassAudioStream(filePath, decodeOnly: _wasapiExclusiveEnabled);
-                        if (newStream != 0)
+                        int newStream = preOpenedStream;
+                        preOpenedStream = 0;
+
+                        long newLen = Bass.ChannelGetLength(newStream, PositionFlags.Bytes);
+                        double newTotalSec = newLen > 0 ? Bass.ChannelBytes2Seconds(newStream, newLen) : 0.0;
+
+                        double effectiveIntroSkip = Math.Min(profile.IntroStartSec, 0.85);
+                        if (effectiveIntroSkip >= 0.08 && newTotalSec > 10.0 && effectiveIntroSkip < newTotalSec * 0.15)
                         {
-                            long newLen = Bass.ChannelGetLength(newStream, PositionFlags.Bytes);
-                            double newTotalSec = newLen > 0 ? Bass.ChannelBytes2Seconds(newStream, newLen) : 0.0;
-
-                            double effectiveIntroSkip = Math.Min(profile.IntroStartSec, 0.85);
-                            if (effectiveIntroSkip >= 0.08 && newTotalSec > 10.0 && effectiveIntroSkip < newTotalSec * 0.15)
-                            {
-                                long introByte = Bass.ChannelSeconds2Bytes(newStream, effectiveIntroSkip);
-                                if (introByte > 0) Bass.ChannelSetPosition(newStream, introByte, PositionFlags.Bytes);
-                            }
-
-                            _multiOutput.SetNormalizationMultiplier(_volumeNormalizationEnabled ? profile.LinearGain : 1.0f, applyPrimaryVolume: false);
-                            _equalizer.AttachToStream(newStream);
-
-                            if (_wasapiExclusiveEnabled)
-                            {
-                                _exclusiveNewGain = 0f;
-                                _exclusiveOldGain = currentOldVol;
-                                _fadingOutStream = oldStream;
-                                _stream = newStream;
-                                _currentTrackMusicalEndSec = profile.OutroEndSec;
-                                SetupStreamSyncs(newStream);
-                                AttachStemMorphDspsIfEnabledLocked(oldStream, newStream);
-
-                                if (!EnsureExclusiveOutputReadyLocked(newStream, autoPlay: true))
-                                {
-                                    // Fallback si no hubiera endpoint WASAPI válido
-                                    DisposeExclusiveOutLocked();
-                                }
-                            }
-                            else
-                            {
-                                Bass.ChannelSetAttribute(newStream, ChannelAttribute.Volume, 0f);
-                                _multiOutput.AttachToStream(newStream, updatePrimaryVolume: false, fadeOutStreamHandle: oldStream);
-                                Bass.ChannelSetAttribute(newStream, ChannelAttribute.Volume, 0f);
-
-                                _fadingOutStream = oldStream;
-                                _stream = newStream;
-                                _currentTrackMusicalEndSec = profile.OutroEndSec;
-                                SetupStreamSyncs(newStream);
-                                AttachStemMorphDspsIfEnabledLocked(oldStream, newStream);
-
-                                Bass.ChannelPlay(newStream);
-                            }
-
-                            _crossfadeRampCts = new CancellationTokenSource();
-                            var rampToken = _crossfadeRampCts.Token;
-                            _ = RunEqualPowerCrossfadeAsync(oldStream, newStream, crossfadeMs, currentOldVol, rampToken);
-
-                            if (!hasCachedProfile)
-                            {
-                                ApplyLateTrackAudioProfileAsync(filePath, newStream);
-                            }
-
-                            PlaybackStateChanged?.Invoke(this, EventArgs.Empty);
-                            return;
+                            long introByte = Bass.ChannelSeconds2Bytes(newStream, effectiveIntroSkip);
+                            if (introByte > 0) Bass.ChannelSetPosition(newStream, introByte, PositionFlags.Bytes);
                         }
+
+                        _multiOutput.SetNormalizationMultiplier(_volumeNormalizationEnabled ? profile.LinearGain : 1.0f, applyPrimaryVolume: false);
+                        _equalizer.AttachToStream(newStream);
+
+                        if (currentExclusive)
+                        {
+                            _exclusiveNewGain = 0f;
+                            _exclusiveOldGain = currentOldVol;
+                            _fadingOutStream = oldStream;
+                            _stream = newStream;
+                            _currentTrackMusicalEndSec = profile.OutroEndSec;
+                            SetupStreamSyncs(newStream);
+                            AttachStemMorphDspsIfEnabledLocked(oldStream, newStream);
+
+                            if (!EnsureExclusiveOutputReadyLocked(newStream, autoPlay: true))
+                            {
+                                // Fallback si no hubiera endpoint WASAPI válido
+                                DisposeExclusiveOutLocked();
+                            }
+                        }
+                        else
+                        {
+                            Bass.ChannelSetAttribute(newStream, ChannelAttribute.Volume, 0f);
+                            _multiOutput.AttachToStream(newStream, updatePrimaryVolume: false, fadeOutStreamHandle: oldStream);
+                            Bass.ChannelSetAttribute(newStream, ChannelAttribute.Volume, 0f);
+
+                            _fadingOutStream = oldStream;
+                            _stream = newStream;
+                            _currentTrackMusicalEndSec = profile.OutroEndSec;
+                            SetupStreamSyncs(newStream);
+                            AttachStemMorphDspsIfEnabledLocked(oldStream, newStream);
+
+                            Bass.ChannelPlay(newStream);
+                        }
+
+                        _crossfadeRampCts = new CancellationTokenSource();
+                        var rampToken = _crossfadeRampCts.Token;
+                        _ = RunEqualPowerCrossfadeAsync(oldStream, newStream, crossfadeMs, currentOldVol, rampToken);
+
+                        if (!hasCachedProfile)
+                        {
+                            var lateCts = new CancellationTokenSource();
+                            var prevCts = Interlocked.Exchange(ref _lateProfileCts, lateCts);
+                            if (prevCts != null) { try { prevCts.Cancel(); } catch { } try { prevCts.Dispose(); } catch { } }
+                            ApplyLateTrackAudioProfileAsync(filePath, newStream, lateCts.Token);
+                        }
+
+                        PlaybackStateChanged?.Invoke(this, EventArgs.Empty);
+                        return;
                     }
 
                     // NORMAL TRANSITION
@@ -1217,7 +1312,8 @@ namespace KakiEQ_WinUI.Services.Audio
                     }
 
                     _multiOutput.SetNormalizationMultiplier(_volumeNormalizationEnabled ? profile.LinearGain : 1.0f, applyPrimaryVolume: false);
-                    _stream = CreateBassAudioStream(filePath, decodeOnly: _wasapiExclusiveEnabled);
+                    _stream = preOpenedStream;
+                    preOpenedStream = 0;
 
                     if (_stream != 0)
                     {
@@ -1225,19 +1321,20 @@ namespace KakiEQ_WinUI.Services.Audio
                         float targetVol = _multiOutput.GetPrimaryDeviceEffectiveVolume();
                         _equalizer.AttachToStream(_stream);
 
-                        if (_wasapiExclusiveEnabled)
+                        bool startPlayback = isCrossfade || autoPlay;
+                        if (currentExclusive)
                         {
                             _exclusiveNewGain = targetVol;
                             _exclusiveOldGain = 0f;
                             SetupStreamSyncs(_stream);
-                            EnsureExclusiveOutputReadyLocked(_stream, autoPlay: isCrossfade);
+                            EnsureExclusiveOutputReadyLocked(_stream, autoPlay: startPlayback);
                         }
                         else
                         {
                             Bass.ChannelSetAttribute(_stream, ChannelAttribute.Volume, targetVol);
                             _multiOutput.AttachToStream(_stream);
                             SetupStreamSyncs(_stream);
-                            if (isCrossfade)
+                            if (startPlayback)
                             {
                                 Bass.ChannelPlay(_stream);
                                 _multiOutput.NotifyPlaybackState(true);
@@ -1246,7 +1343,10 @@ namespace KakiEQ_WinUI.Services.Audio
 
                         if (!hasCachedProfile)
                         {
-                            ApplyLateTrackAudioProfileAsync(filePath, _stream);
+                            var lateCts = new CancellationTokenSource();
+                            var prevCts = Interlocked.Exchange(ref _lateProfileCts, lateCts);
+                            if (prevCts != null) { try { prevCts.Cancel(); } catch { } try { prevCts.Dispose(); } catch { } }
+                            ApplyLateTrackAudioProfileAsync(filePath, _stream, lateCts.Token);
                         }
                     }
 
