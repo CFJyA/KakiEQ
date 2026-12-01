@@ -277,15 +277,14 @@
             <ListView Grid.Row="2"
                       x:Name="TracksListView"
                       ItemsSource="{x:Bind ViewModel.Tracks, Mode=OneWay}"
-                      CanReorderItems="True"
-                      AllowDrop="True"
-                      CanDragItems="True"
+                      CanReorderItems="{x:Bind ViewModel.IsCustomSort, Mode=OneWay}"
+                      AllowDrop="{x:Bind ViewModel.IsCustomSort, Mode=OneWay}"
+                      CanDragItems="{x:Bind ViewModel.IsCustomSort, Mode=OneWay}"
                       DragItemsCompleted="TracksListView_DragItemsCompleted"
                       SelectionMode="None"
                       IsItemClickEnabled="True"
                       ItemClick="Track_ItemClick"
-                      Padding="0,0,4,116"
-                      helpers:FluidAnimationHelper.EnableGridViewReflow="True">
+                      Padding="0,0,4,116">
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="models:Track">
                         <Grid Padding="10,8" CornerRadius="8" Background="Transparent"
@@ -305,14 +304,14 @@
 
                             <!-- Song Title and Artist (stacked vertically, aesthetic alignment) -->
                             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
-                                <TextBlock Text="{x:Bind Title}" FontSize="14" FontWeight="SemiBold"
+                                <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{ThemeResource AppTextPrimary}" TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="{x:Bind Artist}" FontSize="12" Foreground="{ThemeResource AppTextSecondary}"
+                                <TextBlock Text="{x:Bind Artist, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextSecondary}"
                                            TextTrimming="CharacterEllipsis"/>
                             </StackPanel>
 
                             <!-- Album Name -->
-                            <TextBlock Grid.Column="2" Text="{x:Bind Album}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
+                            <TextBlock Grid.Column="2" Text="{x:Bind Album, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
                                        VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
 
                             <!-- Camelot Pill Badge + Discrete BPM: [ 8A ] 118 BPM -->
@@ -333,7 +332,7 @@
                             </StackPanel>
 
                             <!-- Duration -->
-                            <TextBlock Grid.Column="4" Text="{x:Bind DurationFormatted}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
+                            <TextBlock Grid.Column="4" Text="{x:Bind DurationFormatted, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
                                        VerticalAlignment="Center" HorizontalAlignment="Right"/>
 
                             <!-- Options Menu (3 dots) -->

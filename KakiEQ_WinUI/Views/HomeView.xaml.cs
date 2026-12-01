@@ -141,6 +141,7 @@ namespace KakiEQ_WinUI.Views
                 {
                     QuickCol3.Width = new GridLength(0);
                     QuickCol4.Width = new GridLength(0);
+                    QuickAccessGrid.Margin = new Thickness(0, 0, -20, 0);
                     Grid.SetRow(QuickBtn3, 1);
                     Grid.SetColumn(QuickBtn3, 0);
                     Grid.SetRow(QuickBtn4, 1);
@@ -150,6 +151,7 @@ namespace KakiEQ_WinUI.Views
                 {
                     QuickCol3.Width = new GridLength(1, GridUnitType.Star);
                     QuickCol4.Width = new GridLength(1, GridUnitType.Star);
+                    QuickAccessGrid.Margin = new Thickness(0);
                     Grid.SetRow(QuickBtn3, 0);
                     Grid.SetColumn(QuickBtn3, 3);
                     Grid.SetRow(QuickBtn4, 0);

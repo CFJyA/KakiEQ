@@ -220,7 +220,7 @@ namespace KakiEQ_WinUI.ViewModels
             RefreshDspTargets();
             _audioEngine.MultiOutput.DevicesUpdated += (s, e) =>
             {
-                Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread()?.TryEnqueue(RefreshDspTargets);
+                RunOnUIThread(RefreshDspTargets);
             };
         }
 
@@ -249,8 +249,10 @@ namespace KakiEQ_WinUI.ViewModels
                 });
             }
 
-            var match = DspTargets.FirstOrDefault(t => t.Id.Equals(prevSelectedId, StringComparison.OrdinalIgnoreCase));
-            _selectedTarget = match ?? DspTargets.FirstOrDefault();
+            var match = DspTargets.FirstOrDefault(t => t.Id.Equals(prevSelectedId, StringComparison.OrdinalIgnoreCase))
+                        ?? DspTargets.FirstOrDefault();
+            _selectedTarget = match;
+            OnTargetChanged(match);
             OnPropertyChanged(nameof(SelectedTarget));
         }
 

@@ -95,20 +95,18 @@ namespace KakiEQ_WinUI.ViewModels
 
         public async Task LoadAlbumDetailsAsync()
         {
-            var (orderedTracks, displayTracks, artist, cover, lengthStr, uniqueAlbums, relType) = await Task.Run(async () =>
+            var (orderedTracks, displayTracks, artist, cover, lengthStr, uniqueAlbums, relType, allTracksRef, discUpdates) = await Task.Run(async () =>
             {
                 var allTracks = await _dbService.GetAllTracksAsync();
                 var allAlbums = AlbumHelper.BuildAlbumItems(allTracks);
                 var matchedAlbum = AlbumHelper.FindAlbumItem(allAlbums, AlbumTitle, _artistName);
 
                 var aTracks = matchedAlbum?.Tracks.ToList() ?? new List<Track>();
+                var extractedDiscs = aTracks.Count > 0
+                    ? DiscMetadataHelper.ExtractMissingDiscUpdates(aTracks)
+                    : new Dictionary<Track, string>();
 
-                if (aTracks.Count > 0 && DiscMetadataHelper.EnsureTracksDiscLoaded(aTracks))
-                {
-                    await _dbService.InsertTracksAsync(allTracks);
-                }
-
-                var (ordTracks, dispTracks) = DiscMetadataHelper.BuildAlbumTrackLists(aTracks);
+                var (ordTracks, dispTracks) = DiscMetadataHelper.BuildAlbumTrackLists(aTracks, extractedDiscs);
 
                 string art = !string.IsNullOrWhiteSpace(matchedAlbum?.Artist)
                     ? matchedAlbum.Artist
@@ -117,7 +115,10 @@ namespace KakiEQ_WinUI.ViewModels
                 string? cov = matchedAlbum?.CoverImagePath
                            ?? ordTracks.FirstOrDefault(t => !string.IsNullOrEmpty(t.CoverImagePath))?.CoverImagePath;
                 string relType = matchedAlbum?.ReleaseType
-                              ?? ReleaseTypeHelper.DetectReleaseType(AlbumTitle, ordTracks.Count, ordTracks.FirstOrDefault()?.ReleaseType);
+                              ?? ReleaseTypeHelper.DetectReleaseType(
+                                  AlbumTitle,
+                                  ordTracks.Count,
+                                  ordTracks.FirstOrDefault(t => t.HasExplicitReleaseType)?.RawReleaseType);
 
                 TimeSpan totalSpan = TimeSpan.FromSeconds(ordTracks.Sum(t => t.Duration.TotalSeconds));
                 string lStr = $"{(int)totalSpan.TotalMinutes}m {totalSpan.Seconds}s";
@@ -129,11 +130,20 @@ namespace KakiEQ_WinUI.ViewModels
                                 albumArtists.Any(singleArt => AlbumHelper.AlbumBelongsToArtist(a, singleArt)))
                     .ToList();
 
-                return (ordTracks, dispTracks, art, cov, lStr, uAlbums, relType);
+                return (ordTracks, dispTracks, art, cov, lStr, uAlbums, relType, allTracks, extractedDiscs);
             });
 
             RunOnUIThread(() =>
             {
+                if (discUpdates.Count > 0)
+                {
+                    foreach (var kv in discUpdates)
+                    {
+                        kv.Key.Disc = kv.Value;
+                    }
+                    _ = Task.Run(() => _dbService.InsertTracksAsync(allTracksRef));
+                }
+
                 ArtistName = artist;
                 CoverImagePath = cover;
                 TotalLength = lengthStr;

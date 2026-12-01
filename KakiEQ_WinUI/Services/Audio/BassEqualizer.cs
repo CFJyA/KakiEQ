@@ -70,17 +70,30 @@ namespace KakiEQ_WinUI.Services.Audio
 
             if (_stream != 0)
             {
+                AudioOutputDevice? primary = null;
+                foreach (var dev in _registeredDevices.Values)
+                {
+                    if (dev.IsPrimary)
+                    {
+                        primary = dev;
+                        break;
+                    }
+                }
+
                 for (int i = 0; i < Bands.Length; i++)
                 {
                     int fx = Bass.ChannelSetFX(_stream, EffectType.DXParamEQ, i);
                     _masterFxHandles[i] = fx;
                     if (fx != 0)
                     {
+                        float gain = primary != null
+                            ? GetEffectiveGainForDevice(primary, i)
+                            : (_isEnabled ? _masterGains[i] : 0f);
                         var eq = new DXParamEQParameters
                         {
                             fCenter = Bands[i],
                             fBandwidth = 18f,
-                            fGain = _isEnabled ? _masterGains[i] : 0f
+                            fGain = gain
                         };
                         Bass.FXSetParameters(fx, eq);
                     }
@@ -173,7 +186,7 @@ namespace KakiEQ_WinUI.Services.Audio
 
             _masterGains[bandIndex] = Math.Clamp(gain, MinGain, MaxGain);
 
-            if (_stream != 0 && _masterFxHandles[bandIndex] != 0 && _isEnabled)
+            if (_stream != 0 && _masterFxHandles[bandIndex] != 0 && _isEnabled && IsPrimaryUsingMasterProfile())
             {
                 var eq = new DXParamEQParameters
                 {
@@ -233,7 +246,7 @@ namespace KakiEQ_WinUI.Services.Audio
                 Bass.FXSetParameters(routingFx, eq);
             }
 
-            if (device.IsPrimary && _stream != 0 && _masterFxHandles[bandIndex] != 0 && device.EqProfileName != "Master (Global)")
+            if (device.IsPrimary && _stream != 0 && _masterFxHandles[bandIndex] != 0)
             {
                 Bass.FXSetParameters(_masterFxHandles[bandIndex], eq);
             }
@@ -265,16 +278,28 @@ namespace KakiEQ_WinUI.Services.Audio
                     Bass.FXSetParameters(routingFx, eq);
                 }
 
-                if (device.IsPrimary && _stream != 0 && _masterFxHandles[i] != 0 && device.EqProfileName != "Master (Global)")
+                if (device.IsPrimary && _stream != 0 && _masterFxHandles[i] != 0)
                 {
                     Bass.FXSetParameters(_masterFxHandles[i], eq);
                 }
             }
         }
 
+        private bool IsPrimaryUsingMasterProfile()
+        {
+            foreach (var dev in _registeredDevices.Values)
+            {
+                if (dev.IsPrimary)
+                {
+                    return dev.EqProfileName == "Master (Global)" || dev.EqProfileName == "🌐 Master";
+                }
+            }
+            return true;
+        }
+
         private void ApplyAllMasterBands()
         {
-            if (_stream != 0)
+            if (_stream != 0 && IsPrimaryUsingMasterProfile())
             {
                 for (int i = 0; i < Bands.Length; i++)
                 {

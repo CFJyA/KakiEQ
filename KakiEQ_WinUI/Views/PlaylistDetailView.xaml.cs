@@ -25,6 +25,17 @@ namespace KakiEQ_WinUI.Views
                 HookTracksCollection();
             };
             Loaded += (s, e) => HookTracksCollection();
+            Unloaded += (s, e) => UnhookTracksCollection();
+            ActualThemeChanged += (s, e) => ViewModel?.RefreshSortVisualProperties();
+        }
+
+        private void UnhookTracksCollection()
+        {
+            if (_observedTracks != null)
+            {
+                _observedTracks.CollectionChanged -= Tracks_CollectionChanged;
+                _observedTracks = null;
+            }
         }
 
         protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -54,15 +65,18 @@ namespace KakiEQ_WinUI.Views
 
         private void Tracks_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
         {
-            if (e.Action == NotifyCollectionChangedAction.Move)
+            if (e.Action == NotifyCollectionChangedAction.Move && ViewModel?.IsCustomSort == true)
             {
-                _ = ViewModel?.ReorderTracksAsync();
+                _ = ViewModel.ReorderTracksAsync();
             }
         }
 
         private void TracksListView_DragItemsCompleted(ListViewBase sender, DragItemsCompletedEventArgs args)
         {
-            _ = ViewModel?.ReorderTracksAsync();
+            if (ViewModel?.IsCustomSort == true)
+            {
+                _ = ViewModel.ReorderTracksAsync();
+            }
         }
 
         private void Track_ItemClick(object sender, ItemClickEventArgs e)

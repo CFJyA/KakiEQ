@@ -82,8 +82,10 @@ namespace KakiEQ_WinUI.Services.Data
             lock (_lock)
             {
                 _cachedSettings = settings;
-                _saveDebounceCts?.Cancel();
+                var prevCts = _saveDebounceCts;
                 _saveDebounceCts = new CancellationTokenSource();
+                try { prevCts?.Cancel(); } catch { }
+                try { prevCts?.Dispose(); } catch { }
                 var token = _saveDebounceCts.Token;
 
                 _ = Task.Run(async () =>
@@ -93,17 +95,44 @@ namespace KakiEQ_WinUI.Services.Data
                         await Task.Delay(180, token);
                         if (token.IsCancellationRequested) return;
 
-                        string json;
-                        lock (_lock)
-                        {
-                            json = JsonSerializer.Serialize(_cachedSettings, JsonOptions);
-                        }
-                        await File.WriteAllTextAsync(_settingsPath, json, token);
+                        WriteSettingsAtomicLockedSnapshot();
                     }
                     catch
                     {
                     }
                 }, token);
+            }
+        }
+
+        public void FlushPendingSave()
+        {
+            lock (_lock)
+            {
+                try { _saveDebounceCts?.Cancel(); } catch { }
+                try { _saveDebounceCts?.Dispose(); } catch { }
+                _saveDebounceCts = null;
+                WriteSettingsAtomicLockedSnapshot();
+            }
+        }
+
+        private void WriteSettingsAtomicLockedSnapshot()
+        {
+            string? json = null;
+            lock (_lock)
+            {
+                if (_cachedSettings == null) return;
+                json = JsonSerializer.Serialize(_cachedSettings, JsonOptions);
+            }
+
+            try
+            {
+                string tmp = _settingsPath + ".tmp";
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, _settingsPath, overwrite: true);
+            }
+            catch
+            {
+                try { File.WriteAllText(_settingsPath, json); } catch { }
             }
         }
     }

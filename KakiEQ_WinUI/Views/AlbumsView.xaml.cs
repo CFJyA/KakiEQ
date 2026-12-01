@@ -24,6 +24,7 @@ namespace KakiEQ_WinUI.Views
                 Bindings?.Update();
                 UpdateFilterButtonsVisuals();
             };
+            ActualThemeChanged += (s, e) => UpdateFilterButtonsVisuals();
             Loaded += (s, e) => UpdateFilterButtonsVisuals();
         }
 
@@ -81,43 +82,55 @@ namespace KakiEQ_WinUI.Views
             ApplyFilterButtonStyle(BtnFilterAlbum, ViewModel.IsFilterAlbum);
         }
 
+        private Brush? ResolveThemeBrush(string key)
+        {
+            string themeKey = ActualTheme == ElementTheme.Light ? "Light" : "Dark";
+            if (Application.Current.Resources.ThemeDictionaries.TryGetValue(themeKey, out object? dictObj)
+                && dictObj is ResourceDictionary dict
+                && dict.TryGetValue(key, out object? val)
+                && val is Brush b)
+            {
+                return b;
+            }
+            if (Application.Current.Resources.TryGetValue(key, out object? fallback) && fallback is Brush fb)
+            {
+                return fb;
+            }
+            return null;
+        }
+
         private void ApplyFilterButtonStyle(Button? btn, bool isActive)
         {
             if (btn == null) return;
 
             if (isActive)
             {
-                if (Application.Current.Resources.TryGetValue("AppAccent", out object? accent) && accent is Brush accentBrush)
-                {
-                    btn.Background = accentBrush;
-                    btn.BorderBrush = accentBrush;
-                }
-                else
-                {
-                    var fallback = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 187, 134, 252));
-                    btn.Background = fallback;
-                    btn.BorderBrush = fallback;
-                }
+                Brush accentBrush = ResolveThemeBrush("AppAccent")
+                    ?? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 187, 134, 252));
+                btn.Background = accentBrush;
+                btn.BorderBrush = accentBrush;
 
-                var darkBrush = new SolidColorBrush(Windows.UI.Color.FromArgb(255, 18, 18, 18));
+                var fgBrush = ActualTheme == ElementTheme.Light
+                    ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 255, 255, 255))
+                    : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 18, 18, 18));
                 if (btn.Content is StackPanel sp)
                 {
                     foreach (var child in sp.Children)
                     {
-                        if (child is TextBlock tb) tb.Foreground = darkBrush;
-                        if (child is FontIcon fi) fi.Foreground = darkBrush;
+                        if (child is TextBlock tb) tb.Foreground = fgBrush;
+                        if (child is FontIcon fi) fi.Foreground = fgBrush;
                     }
                 }
             }
             else
             {
-                if (Application.Current.Resources.TryGetValue("AppSurfaceElevated", out object? elevated) && elevated is Brush elevatedBrush)
+                if (ResolveThemeBrush("AppSurfaceElevated") is Brush elevatedBrush)
                     btn.Background = elevatedBrush;
 
-                if (Application.Current.Resources.TryGetValue("AppBorder", out object? border) && border is Brush borderBrush)
+                if (ResolveThemeBrush("AppBorder") is Brush borderBrush)
                     btn.BorderBrush = borderBrush;
 
-                if (Application.Current.Resources.TryGetValue("AppTextSecondary", out object? textSec) && textSec is Brush textSecBrush)
+                if (ResolveThemeBrush("AppTextSecondary") is Brush textSecBrush)
                 {
                     if (btn.Content is StackPanel sp)
                     {

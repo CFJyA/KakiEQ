@@ -56,9 +56,21 @@ namespace KakiEQ_WinUI.Views
                 }
                 SubscribeViewModel();
                 RedrawCurve();
-                StartSpectrumTimer();
+                if (Visibility == Visibility.Visible) StartSpectrumTimer();
             };
             Unloaded += (s, e) => StopSpectrumTimer();
+            RegisterPropertyChangedCallback(VisibilityProperty, (s, dp) =>
+            {
+                if (Visibility == Visibility.Visible)
+                {
+                    RedrawCurve();
+                    StartSpectrumTimer();
+                }
+                else
+                {
+                    StopSpectrumTimer();
+                }
+            });
         }
 
         protected override void OnNavigatedTo(NavigationEventArgs e)

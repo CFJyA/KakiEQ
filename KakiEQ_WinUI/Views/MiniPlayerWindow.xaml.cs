@@ -44,6 +44,8 @@ namespace KakiEQ_WinUI.Views
 
         private bool _isRepeat = false;
         private bool _isShuffle = false;
+        private bool _suppressSeek = false;
+        private int _loadGeneration = 0;
 
         public ObservableCollection<FolderTrackItem> FolderPlaylist { get; } = new();
 
@@ -65,9 +67,17 @@ namespace KakiEQ_WinUI.Views
             {
                 if (_audioEngine.IsPlaying)
                 {
-                    double pos = _audioEngine.CurrentPosition.TotalSeconds;
-                    SeekSlider.Value = pos;
-                    CurrentTimeText.Text = _audioEngine.CurrentPosition.ToString(@"mm\:ss");
+                    _suppressSeek = true;
+                    try
+                    {
+                        double pos = _audioEngine.CurrentPosition.TotalSeconds;
+                        SeekSlider.Value = pos;
+                        CurrentTimeText.Text = _audioEngine.CurrentPosition.ToString(@"mm\:ss");
+                    }
+                    finally
+                    {
+                        _suppressSeek = false;
+                    }
                 }
             };
 
@@ -175,9 +185,10 @@ namespace KakiEQ_WinUI.Views
 
         public async Task LoadAndPlayAudioFileAsync(string filePath)
         {
+            int myGen = ++_loadGeneration;
             _timer.Stop();
             await _audioEngine.StopAsync();
-
+            if (myGen != _loadGeneration) return;
 
             _currentFilePath = filePath;
             string dirPath = Path.GetDirectoryName(filePath) ?? string.Empty;
@@ -194,28 +205,30 @@ namespace KakiEQ_WinUI.Views
                 UpdatePlaylistPlayingState();
             }
 
-            // Extract tags
+            // Extract tags off UI thread to keep MiniPlayer snappy
             string? title = null;
             string? artist = null;
             byte[]? pictureBytes = null;
 
-            try
+            await Task.Run(() =>
             {
-                using var tfile = TagLib.File.Create(filePath);
-                title = string.IsNullOrWhiteSpace(tfile.Tag.Title) ? null : tfile.Tag.Title;
-                string extractedArtist = Helpers.ArtistHelper.GetArtistsFromTag(tfile.Tag);
-                artist = extractedArtist != "Unknown Artist" ? extractedArtist : null;
-
-                if (tfile.Tag.Pictures.Length > 0)
+                try
                 {
-                    pictureBytes = tfile.Tag.Pictures[0].Data.Data;
-                }
-            }
-            catch { }
+                    using var tfile = TagLib.File.Create(filePath);
+                    title = string.IsNullOrWhiteSpace(tfile.Tag.Title) ? null : tfile.Tag.Title;
+                    string extractedArtist = Helpers.ArtistHelper.GetArtistsFromTag(tfile.Tag);
+                    artist = extractedArtist != "Unknown Artist" ? extractedArtist : null;
 
-            // Metadata UI logic per Image 3 requirement:
-            // "En caso de que el archivo que se abra cuente con metadatos pues se autocompletara el llenado de Nombre de cancion y Nombre de Artista; además de agregar la ruta de donde se encuentra el archivo"
-            // "En caso de que el archivo de audio no cuente con metadatos, se omite el nombre del artista, y en vez del nombre de la cancion seria el nombre del archivo. Y se mantiene lo de la ruta"
+                    if (tfile.Tag.Pictures.Length > 0)
+                    {
+                        pictureBytes = Helpers.ImageHelper.EnsureDisplayableBytes(tfile.Tag.Pictures[0].Data.Data);
+                    }
+                }
+                catch { }
+            });
+            if (myGen != _loadGeneration) return;
+
+            // Metadata UI logic per Image 3 requirement
             if (!string.IsNullOrEmpty(artist) || !string.IsNullOrEmpty(title))
             {
                 SongTitleText.Text = title ?? Path.GetFileNameWithoutExtension(filePath);
@@ -246,6 +259,7 @@ namespace KakiEQ_WinUI.Views
                     using var ms = new MemoryStream(pictureBytes);
                     var bitmap = new BitmapImage();
                     await bitmap.SetSourceAsync(ms.AsRandomAccessStream());
+                    if (myGen != _loadGeneration) return;
                     ArtworkImage.Source = bitmap;
                     ArtworkBorder.Visibility = Visibility.Visible;
                     NoteIllustrationContainer.Visibility = Visibility.Collapsed;
@@ -262,11 +276,20 @@ namespace KakiEQ_WinUI.Views
                 NoteIllustrationContainer.Visibility = Visibility.Visible;
             }
 
-            // Load and Play Audio
-            await _audioEngine.LoadFileAsync(filePath);
-            await _audioEngine.PlayAsync();
+            // Load and Play Audio immediately
+            await _audioEngine.LoadAndPlayAsync(filePath);
+            if (myGen != _loadGeneration) return;
 
-            SeekSlider.Maximum = _audioEngine.TotalDuration.TotalSeconds;
+            _suppressSeek = true;
+            try
+            {
+                SeekSlider.Value = 0;
+                SeekSlider.Maximum = Math.Max(1.0, _audioEngine.TotalDuration.TotalSeconds);
+            }
+            finally
+            {
+                _suppressSeek = false;
+            }
             TotalTimeText.Text = _audioEngine.TotalDuration.ToString(@"mm\:ss");
             CurrentTimeText.Text = "00:00";
             PlayPauseIcon.Glyph = "\uE769"; // Pause
@@ -336,14 +359,15 @@ namespace KakiEQ_WinUI.Views
 
             UpdateFolderUIInfo();
 
-            // Enrich playlist titles asynchronously without freezing UI
+            // Enrich playlist titles asynchronously without touching UI ObservableCollection from worker thread
+            var itemsSnapshot = FolderPlaylist.ToList();
             _ = Task.Run(() =>
             {
-                for (int i = 0; i < FolderPlaylist.Count; i++)
+                for (int i = 0; i < itemsSnapshot.Count; i++)
                 {
                     try
                     {
-                        var item = FolderPlaylist[i];
+                        var item = itemsSnapshot[i];
                         if (string.Equals(item.FilePath, currentFilePath, StringComparison.OrdinalIgnoreCase))
                         {
                             continue;
@@ -524,6 +548,7 @@ namespace KakiEQ_WinUI.Views
 
         private void SeekSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
         {
+            if (_suppressSeek) return;
             if (Math.Abs(e.NewValue - _audioEngine.CurrentPosition.TotalSeconds) > 1.8)
             {
                 _audioEngine.SetPosition(TimeSpan.FromSeconds(e.NewValue));

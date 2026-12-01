@@ -8,7 +8,20 @@ namespace KakiEQ_WinUI.Models
 {
     public class LrcLine : INotifyPropertyChanged
     {
-        public TimeSpan Timestamp { get; set; }
+        private TimeSpan _timestamp;
+        public TimeSpan Timestamp
+        {
+            get => _timestamp;
+            set
+            {
+                if (_timestamp != value)
+                {
+                    _timestamp = value;
+                    OnPropertyChanged();
+                    OnPropertyChanged(nameof(TimestampFormatted));
+                }
+            }
+        }
         public string Text { get; set; } = string.Empty;
 
         public string TimestampFormatted

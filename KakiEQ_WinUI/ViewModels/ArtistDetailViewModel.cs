@@ -114,15 +114,14 @@ namespace KakiEQ_WinUI.ViewModels
         {
             var previouslySelectedAlbum = SelectedAlbum;
 
-            var (artistTracks, uniqueAlbums, genreStr, banner, lengthStr) = await Task.Run(async () =>
+            var (artistTracks, uniqueAlbums, genreStr, banner, lengthStr, allTracksRef, discUpdates) = await Task.Run(async () =>
             {
                 var tracks = await _dbService.GetAllTracksAsync();
                 var aTracks = tracks.Where(t => Helpers.ArtistHelper.TrackHasArtist(t, ArtistName)).ToList();
 
-                if (DiscMetadataHelper.EnsureTracksDiscLoaded(aTracks))
-                {
-                    await _dbService.InsertTracksAsync(tracks);
-                }
+                var extractedDiscs = aTracks.Count > 0
+                    ? DiscMetadataHelper.ExtractMissingDiscUpdates(aTracks)
+                    : new System.Collections.Generic.Dictionary<Track, string>();
 
                 var uAlbums = AlbumHelper.BuildAlbumItems(tracks)
                     .Where(a => AlbumHelper.AlbumBelongsToArtist(a, ArtistName))
@@ -134,11 +133,20 @@ namespace KakiEQ_WinUI.ViewModels
 
                 TimeSpan totalSpan = TimeSpan.FromSeconds(aTracks.Sum(t => t.Duration.TotalSeconds));
                 string lStr = $"{(int)totalSpan.TotalMinutes}m {totalSpan.Seconds}s";
-                return (aTracks, uAlbums, gStr, bPath, lStr);
+                return (aTracks, uAlbums, gStr, bPath, lStr, tracks, extractedDiscs);
             });
 
             RunOnUIThread(() =>
             {
+                if (discUpdates.Count > 0)
+                {
+                    foreach (var kv in discUpdates)
+                    {
+                        kv.Key.Disc = kv.Value;
+                    }
+                    _ = Task.Run(() => _dbService.InsertTracksAsync(allTracksRef));
+                }
+
                 _allArtistTracks = new ObservableCollection<Track>(artistTracks);
                 Genre = genreStr;
                 BannerImagePath = banner;
@@ -163,11 +171,20 @@ namespace KakiEQ_WinUI.ViewModels
                         : null;
                     SelectedAlbum = match ?? Albums.First();
                 }
+                else
+                {
+                    SelectedAlbum = null;
+                    SelectedAlbumTracks.Clear();
+                    SelectedAlbumDisplayTracks.Clear();
+                }
             });
         }
 
+        private int _albumLoadGeneration;
+
         private void LoadAlbumTracks(AlbumItem? album)
         {
+            int gen = System.Threading.Interlocked.Increment(ref _albumLoadGeneration);
             RunOnUIThread(async () =>
             {
                 SelectedAlbumTracks.Clear();
@@ -175,6 +192,8 @@ namespace KakiEQ_WinUI.ViewModels
                 if (album == null || string.IsNullOrEmpty(album.Title)) return;
 
                 var allTracks = await _dbService.GetAllTracksAsync();
+                if (gen != _albumLoadGeneration) return;
+
                 var matchedAlbum = AlbumHelper.FindAlbumItem(allTracks, album.Title, album.Artist);
                 var rawAlbumTracks = matchedAlbum?.Tracks.ToList() ?? album.Tracks.ToList();
 

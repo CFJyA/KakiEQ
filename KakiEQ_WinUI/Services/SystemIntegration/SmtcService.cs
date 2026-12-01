@@ -70,8 +70,11 @@ namespace KakiEQ_WinUI.Services.SystemIntegration
             }
         }
 
+        private int _metadataGeneration;
+
         public async void UpdateMetadata(Track? track, bool isPlaying)
         {
+            int gen = System.Threading.Interlocked.Increment(ref _metadataGeneration);
             try
             {
                 if (track == null)
@@ -88,15 +91,18 @@ namespace KakiEQ_WinUI.Services.SystemIntegration
                 updater.MusicProperties.Artist = string.IsNullOrWhiteSpace(track.Artist) ? "Kaki EQ" : track.Artist;
                 updater.MusicProperties.AlbumTitle = string.IsNullOrWhiteSpace(track.Album) ? string.Empty : track.Album;
 
-                if (!string.IsNullOrEmpty(track.CoverImagePath) && File.Exists(track.CoverImagePath))
+                string? coverPath = track.CoverImagePath;
+                if (!string.IsNullOrEmpty(coverPath) && File.Exists(coverPath))
                 {
                     try
                     {
-                        var storageFile = await StorageFile.GetFileFromPathAsync(track.CoverImagePath);
+                        var storageFile = await StorageFile.GetFileFromPathAsync(coverPath);
+                        if (gen != _metadataGeneration) return;
                         updater.Thumbnail = RandomAccessStreamReference.CreateFromFile(storageFile);
                     }
                     catch
                     {
+                        if (gen != _metadataGeneration) return;
                         updater.Thumbnail = null;
                     }
                 }
@@ -105,7 +111,10 @@ namespace KakiEQ_WinUI.Services.SystemIntegration
                     updater.Thumbnail = null;
                 }
 
-                updater.Update();
+                if (gen == _metadataGeneration)
+                {
+                    updater.Update();
+                }
             }
             catch (Exception ex)
             {

@@ -21,6 +21,8 @@ namespace KakiEQ_WinUI.Views
         private KronatlSeason? _season;
         private float _previousVolume = 1.0f;
         private bool _wasPlayingBeforeCodex = false;
+        private bool _hasAdjustedAmbientVolume = false;
+        private bool _startedAmbientPlayback = false;
         private bool _isClosing = false;
         private int _lastSlideIndex = 0;
         private Storyboard? _gradientStoryboard;
@@ -35,6 +37,7 @@ namespace KakiEQ_WinUI.Views
         public KronatlCodexOverlay()
         {
             InitializeComponent();
+            IsTabStop = true;
             KeyDown += KronatlCodexOverlay_KeyDown;
 
             CodexParticlesTop.Source = AssetHelper.GetBitmap("kronatl_particles_otono.png");
@@ -441,17 +444,21 @@ namespace KakiEQ_WinUI.Views
 
         private void StartAmbientPlayback(KronatlSeason season)
         {
+            _hasAdjustedAmbientVolume = false;
+            _startedAmbientPlayback = false;
             var mainVm = MainViewModel.Instance;
             if (mainVm == null || season.TopTracks == null || season.TopTracks.Count == 0) return;
 
             _wasPlayingBeforeCodex = mainVm.IsPlaying;
             _previousVolume = (float)(mainVm.Volume / 100.0);
+            _hasAdjustedAmbientVolume = true;
 
             // Subdued low-volume playback (~20%) for atmospheric recap soundtrack
             mainVm.Volume = 20.0;
 
             if (!_wasPlayingBeforeCodex)
             {
+                _startedAmbientPlayback = true;
                 var ambientTrack = season.TopTracks[0];
                 _ = mainVm.PlayTrackAsync(ambientTrack, recordStats: false);
             }
@@ -462,8 +469,16 @@ namespace KakiEQ_WinUI.Views
             var mainVm = MainViewModel.Instance;
             if (mainVm == null) return;
 
-            // Restore previous volume
-            mainVm.Volume = _previousVolume * 100.0;
+            if (_startedAmbientPlayback && !_wasPlayingBeforeCodex && mainVm.IsPlaying)
+            {
+                mainVm.PlayPauseCommand.Execute(null);
+            }
+            if (_hasAdjustedAmbientVolume)
+            {
+                mainVm.Volume = _previousVolume * 100.0;
+            }
+            _hasAdjustedAmbientVolume = false;
+            _startedAmbientPlayback = false;
         }
 
         private void CloseButton_Click(object sender, RoutedEventArgs e)
@@ -680,10 +695,12 @@ namespace KakiEQ_WinUI.Views
             var mainVm = MainViewModel.Instance;
             if (mainVm != null)
             {
-                mainVm.Volume = 85.0; // Normal volume
+                _hasAdjustedAmbientVolume = false;
+                _startedAmbientPlayback = false;
+                mainVm.Volume = Math.Max(mainVm.Volume, Math.Round(_previousVolume * 100.0));
                 mainVm.CurrentQueue = new ObservableCollection<Track>(_season.TopTracks);
                 mainVm.CurrentQueueIndex = 0;
-                await mainVm.PlayTrackAsync(_season.TopTracks[0]);
+                await mainVm.PlayTrackAsync(_season.TopTracks[0], new System.Collections.Generic.List<Track>(_season.TopTracks));
             }
 
             Close();

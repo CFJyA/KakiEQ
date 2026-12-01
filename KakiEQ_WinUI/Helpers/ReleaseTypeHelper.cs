@@ -77,6 +77,20 @@ namespace KakiEQ_WinUI.Helpers
                         if (!string.IsNullOrEmpty(norm)) return norm;
                     }
                 }
+
+                // 4. Check ASF / WMA tags
+                if (tfile.GetTag(TagLib.TagTypes.Asf, false) is TagLib.Asf.Tag asf)
+                {
+                    string? asfRel = asf.GetDescriptorString("RELEASETYPE")
+                                  ?? asf.GetDescriptorString("MusicBrainz/Album Type")
+                                  ?? asf.GetDescriptorString("ALBUMTYPE");
+
+                    if (!string.IsNullOrWhiteSpace(asfRel))
+                    {
+                        var norm = NormalizeReleaseType(asfRel);
+                        if (!string.IsNullOrEmpty(norm)) return norm;
+                    }
+                }
             }
             catch
             {
@@ -121,6 +135,9 @@ namespace KakiEQ_WinUI.Helpers
                                     tfile.Name.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || 
                                     tfile.Name.EndsWith(".aac", StringComparison.OrdinalIgnoreCase)));
 
+                bool isAsf = tfile is TagLib.Asf.File ||
+                             (!string.IsNullOrEmpty(tfile.Name) && tfile.Name.EndsWith(".wma", StringComparison.OrdinalIgnoreCase));
+
                 if (isFlac)
                 {
                     // FLAC files must NEVER contain ID3 tags; Windows Explorer requires the fLaC stream header at offset 0.
@@ -146,6 +163,14 @@ namespace KakiEQ_WinUI.Helpers
                     {
                         apple.SetDashBox("com.apple.iTunes", "RELEASETYPE", tagValue);
                         apple.SetDashBox("com.apple.iTunes", "MusicBrainz Album Type", tagValue);
+                    }
+                }
+                else if (isAsf)
+                {
+                    if (tfile.GetTag(TagLib.TagTypes.Asf, true) is TagLib.Asf.Tag asf)
+                    {
+                        asf.SetDescriptorString(tagValue, "RELEASETYPE");
+                        asf.SetDescriptorString(tagValue, "MusicBrainz/Album Type");
                     }
                 }
                 else
@@ -177,13 +202,13 @@ namespace KakiEQ_WinUI.Helpers
 
             string trimmed = raw.Trim().ToLowerInvariant();
 
-            if (trimmed.Contains("single") || trimmed.Contains("sencillo"))
+            if (Regex.IsMatch(trimmed, @"\b(single|sencillo)\b"))
                 return TypeSingle;
 
-            if (trimmed == "ep" || trimmed.Contains(" ep") || trimmed.Contains("ep ") || trimmed.Contains("- ep") || trimmed.Contains("(ep)"))
+            if (Regex.IsMatch(trimmed, @"\bep\b"))
                 return TypeEp;
 
-            if (trimmed.Contains("album") || trimmed.Contains("álbum") || trimmed.Contains("lp") || trimmed.Contains("compilation"))
+            if (trimmed.Contains("album") || trimmed.Contains("álbum") || Regex.IsMatch(trimmed, @"\blp\b") || trimmed.Contains("compilation"))
                 return TypeAlbum;
 
             return TypeAlbum;

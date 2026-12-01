@@ -40,7 +40,9 @@ namespace KakiEQ_WinUI
         private Views.MetadataWindow? _metadataWindow;
         private Views.MiniPlayerWindow? _miniPlayerWindow;
         private bool _isExiting = false;
+        private bool _isCloseDialogOpen = false;
         private OverlappedPresenterState _lastWindowState = OverlappedPresenterState.Restored;
+        private OverlappedPresenterState _lastNonMinimizedState = OverlappedPresenterState.Restored;
         private readonly System.Collections.Generic.Dictionary<Type, Page> _persistentPages = new();
         private FrameworkElement? _activePageElement;
 
@@ -142,9 +144,13 @@ namespace KakiEQ_WinUI
                 if (appWindow.Presenter is OverlappedPresenter initialOp)
                 {
                     _lastWindowState = initialOp.State;
+                    if (initialOp.State != OverlappedPresenterState.Minimized)
+                    {
+                        _lastNonMinimizedState = initialOp.State;
+                    }
                 }
 
-                // Sync FullScreen state, Maximized state, and trigger smooth Window State Reflow Animation
+                // Sync FullScreen state, Maximized state, and trigger smooth GPU settle on active page only
                 appWindow.Changed += (s, args) =>
                 {
                     if (args.DidPresenterChange)
@@ -160,20 +166,21 @@ namespace KakiEQ_WinUI
                         if (currentState != _lastWindowState)
                         {
                             _lastWindowState = currentState;
-                            if (currentState == OverlappedPresenterState.Maximized || currentState == OverlappedPresenterState.Restored)
+                            if ((currentState == OverlappedPresenterState.Maximized || currentState == OverlappedPresenterState.Restored)
+                                && currentState != _lastNonMinimizedState)
                             {
+                                _lastNonMinimizedState = currentState;
                                 DispatcherQueue.TryEnqueue(() =>
                                 {
-                                    Helpers.FluidAnimationHelper.PlayWindowStateReflowAnimation(_activePageElement ?? ContentFrame.Content as FrameworkElement, isMax);
-                                    foreach (var mountedPage in _persistentPages.Values)
-                                    {
-                                        if (!ReferenceEquals(mountedPage, _activePageElement))
-                                        {
-                                            Helpers.FluidAnimationHelper.PlayWindowStateReflowAnimation(mountedPage, isMax);
-                                            Helpers.FluidAnimationHelper.SetPageActiveState(mountedPage, false, false);
-                                        }
-                                    }
+                                    var targetPage = ContentFrame?.Visibility == Visibility.Visible
+                                        ? ContentFrame as FrameworkElement
+                                        : _activePageElement;
+                                    Helpers.FluidAnimationHelper.PlayWindowStateReflowAnimation(targetPage, isMax);
                                 });
+                            }
+                            else if (currentState != OverlappedPresenterState.Minimized)
+                            {
+                                _lastNonMinimizedState = currentState;
                             }
                         }
                     }
@@ -392,11 +399,12 @@ namespace KakiEQ_WinUI
                     return;
                 }
 
-                // Hide Detail Frame without unloading primary pages
+                // Hide and unload Detail Frame without tearing down cached primary pages
                 if (ContentFrame.Visibility == Visibility.Visible)
                 {
                     Helpers.FluidAnimationHelper.SetPageActiveState(ContentFrame, false, false);
-                    ContentFrame.Visibility = Visibility.Collapsed;
+                    ContentFrame.Content = null;
+                    ContentFrame.BackStack.Clear();
                 }
 
                 // Deactivate other primary pages while keeping them mounted in the visual tree
@@ -437,7 +445,7 @@ namespace KakiEQ_WinUI
 
             ContentFrame.Visibility = Visibility.Visible;
             _activePageElement = ContentFrame;
-            Helpers.FluidAnimationHelper.SetPageActiveState(ContentFrame, true, animateEntrance: true);
+            Helpers.FluidAnimationHelper.SetPageActiveState(ContentFrame, true, animateEntrance: false);
 
             ContentFrame.Navigate(
                 detailPageType,
@@ -508,67 +516,77 @@ namespace KakiEQ_WinUI
                 return;
             }
 
-            // Ask user whether to exit or run in background
-            var rememberCheckBox = new CheckBox
-            {
-                Content = "Recordar mi elección para siempre",
-                Margin = new Thickness(0, 14, 0, 0),
-                FontSize = 12
-            };
+            if (_isCloseDialogOpen) return;
+            _isCloseDialogOpen = true;
 
-            var contentStack = new StackPanel { Spacing = 8, MaxWidth = 420 };
-            contentStack.Children.Add(new TextBlock
-            {
-                Text = "¿Deseas cerrar Kaki EQ o mantenerlo reproduciéndose en segundo plano?",
-                FontSize = 13,
-                TextWrapping = TextWrapping.Wrap
-            });
-            contentStack.Children.Add(new TextBlock
-            {
-                Text = "Al ejecutarse en segundo plano, la música seguirá sonando y podrás controlarla desde la bandeja del sistema (área de iconos ocultos) y desde el control de medios nativo de Windows.",
-                FontSize = 11,
-                Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 170, 170, 170)),
-                TextWrapping = TextWrapping.Wrap
-            });
-            contentStack.Children.Add(rememberCheckBox);
-
-            var dialog = new ContentDialog
-            {
-                Title = "¿Cerrar o Segundo Plano?",
-                Content = contentStack,
-                PrimaryButtonText = "Segundo plano",
-                SecondaryButtonText = "Cerrar aplicación",
-                CloseButtonText = "Cancelar",
-                DefaultButton = ContentDialogButton.Primary,
-                XamlRoot = this.Content.XamlRoot
-            };
-
-            ContentDialogResult result = ContentDialogResult.None;
             try
             {
-                result = await dialog.ShowAsync();
-            }
-            catch { }
-            if (result == ContentDialogResult.Primary)
-            {
-                if (rememberCheckBox.IsChecked == true)
+                // Ask user whether to exit or run in background
+                var rememberCheckBox = new CheckBox
                 {
-                    settings.RunInBackgroundPreference = "Background";
-                    ViewModel.SettingsService.SaveSettings(settings);
-                }
+                    Content = "Recordar mi elección para siempre",
+                    Margin = new Thickness(0, 14, 0, 0),
+                    FontSize = 12
+                };
 
-                sender.Hide();
-                _trayService?.EnsureCreated();
-            }
-            else if (result == ContentDialogResult.Secondary)
-            {
-                if (rememberCheckBox.IsChecked == true)
+                var contentStack = new StackPanel { Spacing = 8, MaxWidth = 420 };
+                contentStack.Children.Add(new TextBlock
                 {
-                    settings.RunInBackgroundPreference = "Exit";
-                    ViewModel.SettingsService.SaveSettings(settings);
-                }
+                    Text = "¿Deseas cerrar Kaki EQ o mantenerlo reproduciéndose en segundo plano?",
+                    FontSize = 13,
+                    TextWrapping = TextWrapping.Wrap
+                });
+                contentStack.Children.Add(new TextBlock
+                {
+                    Text = "Al ejecutarse en segundo plano, la música seguirá sonando y podrás controlarla desde la bandeja del sistema (área de iconos ocultos) y desde el control de medios nativo de Windows.",
+                    FontSize = 11,
+                    Foreground = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 170, 170, 170)),
+                    TextWrapping = TextWrapping.Wrap
+                });
+                contentStack.Children.Add(rememberCheckBox);
 
-                ExitApplication();
+                var dialog = new ContentDialog
+                {
+                    Title = "¿Cerrar o Segundo Plano?",
+                    Content = contentStack,
+                    PrimaryButtonText = "Segundo plano",
+                    SecondaryButtonText = "Cerrar aplicación",
+                    CloseButtonText = "Cancelar",
+                    DefaultButton = ContentDialogButton.Primary,
+                    XamlRoot = this.Content.XamlRoot
+                };
+
+                ContentDialogResult result = ContentDialogResult.None;
+                try
+                {
+                    result = await dialog.ShowAsync();
+                }
+                catch { }
+                if (result == ContentDialogResult.Primary)
+                {
+                    if (rememberCheckBox.IsChecked == true)
+                    {
+                        settings.RunInBackgroundPreference = "Background";
+                        ViewModel.SettingsService.SaveSettings(settings);
+                    }
+
+                    sender.Hide();
+                    _trayService?.EnsureCreated();
+                }
+                else if (result == ContentDialogResult.Secondary)
+                {
+                    if (rememberCheckBox.IsChecked == true)
+                    {
+                        settings.RunInBackgroundPreference = "Exit";
+                        ViewModel.SettingsService.SaveSettings(settings);
+                    }
+
+                    ExitApplication();
+                }
+            }
+            finally
+            {
+                _isCloseDialogOpen = false;
             }
         }
 
@@ -599,6 +617,7 @@ namespace KakiEQ_WinUI
             }
             _miniPlayerWindow?.Close();
             Services.Audio.KaraokeService.Shutdown();
+            ViewModel.SettingsService.FlushPendingSave();
             Application.Current.Exit();
         }
 
@@ -830,7 +849,7 @@ namespace KakiEQ_WinUI
             }
         }
 
-        private void UpdateThemeVisuals(bool isLight)
+        public void UpdateThemeVisuals(bool isLight)
         {
             try
             {
@@ -1439,8 +1458,8 @@ namespace KakiEQ_WinUI
         private void ConstellationCanvas_SizeChanged(object sender, SizeChangedEventArgs e)
         {
             if (ViewModel.IsConstellationVisible &&
-                (Math.Abs(e.NewSize.Width - _lastConstellationWidth) >= 1.5 ||
-                 Math.Abs(e.NewSize.Height - _lastConstellationHeight) >= 1.5))
+                (Math.Abs(e.NewSize.Width - _lastConstellationWidth) >= 8.0 ||
+                 Math.Abs(e.NewSize.Height - _lastConstellationHeight) >= 8.0))
             {
                 RebuildConstellationScene();
             }
@@ -1565,7 +1584,15 @@ namespace KakiEQ_WinUI
 
         private void ConstellationCanvas_PointerExited(object sender, PointerRoutedEventArgs e)
         {
-            if (!_isDraggingConstellationRoute && _hoveredConstellationNode != null)
+            if (_isDraggingConstellationRoute)
+            {
+                _isDraggingConstellationRoute = false;
+                _constellationPressedNode = null;
+                _constellationAddedNodeOnPress = false;
+                try { ConstellationCanvas.ReleasePointerCapture(e.Pointer); } catch { }
+                UpdateConstellationRouteAndNodesVisuals();
+            }
+            if (_hoveredConstellationNode != null)
             {
                 var prevHover = _hoveredConstellationNode;
                 _hoveredConstellationNode = null;

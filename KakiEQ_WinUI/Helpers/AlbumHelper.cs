@@ -45,11 +45,13 @@ namespace KakiEQ_WinUI.Helpers
                     string? coverPath = orderedTracks.FirstOrDefault(t => !string.IsNullOrEmpty(t.CoverImagePath))?.CoverImagePath;
 
                     string? explicitReleaseType = orderedTracks
-                        .FirstOrDefault(t => !string.IsNullOrEmpty(t.ReleaseType) && t.ReleaseType != ReleaseTypeHelper.TypeAlbum)
-                        ?.ReleaseType;
+                        .FirstOrDefault(t => t.HasExplicitReleaseType && !string.IsNullOrEmpty(t.RawReleaseType) && t.RawReleaseType != ReleaseTypeHelper.TypeAlbum)
+                        ?.RawReleaseType
+                        ?? orderedTracks.FirstOrDefault(t => t.HasExplicitReleaseType)?.RawReleaseType;
 
-                    string dominantReleaseType = explicitReleaseType
-                        ?? ReleaseTypeHelper.DetectReleaseType(albumTitle, orderedTracks.Count, orderedTracks.FirstOrDefault()?.ReleaseType);
+                    string dominantReleaseType = !string.IsNullOrEmpty(explicitReleaseType)
+                        ? explicitReleaseType
+                        : ReleaseTypeHelper.DetectReleaseType(albumTitle, orderedTracks.Count, null);
 
                     result.Add(new AlbumItem
                     {
@@ -274,6 +276,7 @@ namespace KakiEQ_WinUI.Helpers
                     if (existingSamePrimary != null)
                     {
                         existingSamePrimary.Tracks.AddRange(bucket.Tracks);
+                        existingSamePrimary.KeyArtists.UnionWith(bucket.KeyArtists);
                         continue;
                     }
                 }

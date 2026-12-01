@@ -78,8 +78,9 @@ namespace KakiEQ_WinUI.Helpers
             if (tag.Performers != null && tag.Performers.Length > 0)
             {
                 var validPerformers = tag.Performers
-                    .SelectMany(p => SplitArtists(p))
                     .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .SelectMany(p => SplitArtists(p))
+                    .Where(p => !string.IsNullOrWhiteSpace(p) && !p.Equals("Unknown Artist", StringComparison.OrdinalIgnoreCase))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
@@ -97,8 +98,9 @@ namespace KakiEQ_WinUI.Helpers
             if (tag.AlbumArtists != null && tag.AlbumArtists.Length > 0)
             {
                 var validAlbumArtists = tag.AlbumArtists
-                    .SelectMany(a => SplitArtists(a))
                     .Where(a => !string.IsNullOrWhiteSpace(a))
+                    .SelectMany(a => SplitArtists(a))
+                    .Where(a => !string.IsNullOrWhiteSpace(a) && !a.Equals("Unknown Artist", StringComparison.OrdinalIgnoreCase))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
 
@@ -136,8 +138,9 @@ namespace KakiEQ_WinUI.Helpers
             if (tag.AlbumArtists != null && tag.AlbumArtists.Length > 0)
             {
                 var validAlbumArtists = tag.AlbumArtists
-                    .SelectMany(a => SplitArtists(a))
                     .Where(a => !string.IsNullOrWhiteSpace(a))
+                    .SelectMany(a => SplitArtists(a))
+                    .Where(a => !string.IsNullOrWhiteSpace(a) && !a.Equals("Unknown Artist", StringComparison.OrdinalIgnoreCase))
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
 

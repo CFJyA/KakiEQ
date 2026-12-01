@@ -198,14 +198,16 @@ namespace KakiEQ_WinUI.ViewModels
                     {
                         match.Title = updatedTrack.Title;
                         match.Artist = updatedTrack.Artist;
+                        match.AlbumArtist = updatedTrack.AlbumArtist;
                         match.Album = updatedTrack.Album;
                         match.Genre = updatedTrack.Genre;
                         match.Year = updatedTrack.Year;
                         match.TrackNumber = updatedTrack.TrackNumber;
-                        if (!string.IsNullOrEmpty(updatedTrack.CoverImagePath))
-                        {
-                            match.CoverImagePath = updatedTrack.CoverImagePath;
-                        }
+                        match.Disc = updatedTrack.Disc;
+                        match.ReleaseType = updatedTrack.RawReleaseType;
+                        match.Bpm = updatedTrack.Bpm;
+                        match.CamelotKey = updatedTrack.CamelotKey;
+                        match.CoverImagePath = updatedTrack.CoverImagePath;
                     }
                 }
 

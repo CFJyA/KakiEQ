@@ -17,8 +17,22 @@ namespace KakiEQ_WinUI.Views
     public sealed partial class SettingsWindow : Window
     {
         private bool _isInitializing = true;
+        private bool _isLibraryScanRunning = false;
         private AppWindow? _appWindow;
         public bool AllowClose { get; set; } = false;
+
+        private void UpdateSettingsThemeVisuals(bool isDark)
+        {
+            if (SettingsAppLogoImage != null)
+            {
+                SettingsAppLogoImage.Source = AssetHelper.GetBitmap(isDark ? "Kaki_Oficial_Blanco.png" : "Kaki_Oficial_Negro.png");
+            }
+            if (_appWindow?.TitleBar is { } titleBar)
+            {
+                titleBar.ButtonForegroundColor = isDark ? Colors.White : Windows.UI.Color.FromArgb(255, 24, 24, 24);
+                titleBar.ButtonInactiveForegroundColor = isDark ? Windows.UI.Color.FromArgb(255, 160, 160, 160) : Windows.UI.Color.FromArgb(255, 110, 110, 110);
+            }
+        }
 
         public SettingsWindow()
         {
@@ -106,6 +120,7 @@ namespace KakiEQ_WinUI.Views
             {
                 fe.RequestedTheme = settings.IsDarkMode ? ElementTheme.Dark : ElementTheme.Light;
             }
+            UpdateSettingsThemeVisuals(settings.IsDarkMode);
 
             _isInitializing = false;
 
@@ -124,6 +139,7 @@ namespace KakiEQ_WinUI.Views
 
         private async void PickFolder_Click(object sender, RoutedEventArgs e)
         {
+            if (_isLibraryScanRunning) return;
             var picker = new FolderPicker();
             picker.SuggestedStartLocation = PickerLocationId.MusicLibrary;
             picker.FileTypeFilter.Add("*");
@@ -139,20 +155,37 @@ namespace KakiEQ_WinUI.Views
                 var vm = MainViewModel.Instance;
                 if (vm != null)
                 {
-                    await vm.ScanLibraryFolderAsync(folder.Path);
+                    _isLibraryScanRunning = true;
+                    try
+                    {
+                        await vm.ScanLibraryFolderAsync(folder.Path);
+                    }
+                    finally
+                    {
+                        _isLibraryScanRunning = false;
+                    }
                 }
             }
         }
 
         private async void Rescan_Click(object sender, RoutedEventArgs e)
         {
+            if (_isLibraryScanRunning) return;
             var vm = MainViewModel.Instance;
             var settings = vm?.SettingsService.LoadSettings();
             if (settings != null && !string.IsNullOrEmpty(settings.MusicFolderPath) && Directory.Exists(settings.MusicFolderPath))
             {
                 if (vm != null)
                 {
-                    await vm.ScanLibraryFolderAsync(settings.MusicFolderPath);
+                    _isLibraryScanRunning = true;
+                    try
+                    {
+                        await vm.ScanLibraryFolderAsync(settings.MusicFolderPath);
+                    }
+                    finally
+                    {
+                        _isLibraryScanRunning = false;
+                    }
                 }
             }
         }
@@ -173,16 +206,18 @@ namespace KakiEQ_WinUI.Views
                 vm.SettingsService.SaveSettings(settings);
             }
 
-            // Update this window's theme
+            // Update this window's theme & logo/caption colors
             if (Content is FrameworkElement fe)
             {
                 fe.RequestedTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
             }
+            UpdateSettingsThemeVisuals(isDark);
 
-            // Update main window theme
+            // Update main window theme & logo/caption colors
             if (MainWindow.Instance?.Content is FrameworkElement mainFe)
             {
                 mainFe.RequestedTheme = isDark ? ElementTheme.Dark : ElementTheme.Light;
+                MainWindow.Instance.UpdateThemeVisuals(!isDark);
             }
         }
 
@@ -245,8 +280,6 @@ namespace KakiEQ_WinUI.Views
             if (_isInitializing) return;
 
             bool enable = StartupToggle.IsOn;
-            StartupHelper.SetStartup(enable);
-
             var vm = MainViewModel.Instance;
             if (vm != null)
             {
@@ -254,6 +287,8 @@ namespace KakiEQ_WinUI.Views
                 settings.StartWithWindows = enable;
                 vm.SettingsService.SaveSettings(settings);
             }
+
+            _ = Task.Run(() => StartupHelper.SetStartup(enable));
         }
 
         private void AudioTechInfoToggle_Toggled(object sender, RoutedEventArgs e)

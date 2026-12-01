@@ -187,9 +187,15 @@ namespace KakiEQ_WinUI.Models
     {
         private byte[] _ring = Array.Empty<byte>();
         private byte[] _scratch = Array.Empty<byte>();
+        private GCHandle _scratchPin;
         private int _writePos = 0;
         private int _delayBytes = 0;
         private readonly object _sync = new();
+
+        ~AudioDelayRingBuffer()
+        {
+            if (_scratchPin.IsAllocated) _scratchPin.Free();
+        }
 
         public void Configure(int sampleRate, int channels, int bytesPerSample, int delayMs)
         {
@@ -254,13 +260,18 @@ namespace KakiEQ_WinUI.Models
             {
                 if (_delayBytes <= 0) return input;
 
-                if (_scratch.Length < length)
+                if (!_scratchPin.IsAllocated || _scratch.Length < length)
                 {
-                    _scratch = new byte[Math.Max(length * 2, 16384)];
+                    if (_scratchPin.IsAllocated) _scratchPin.Free();
+                    if (_scratch.Length < length)
+                    {
+                        _scratch = new byte[Math.Max(length * 2, 16384)];
+                    }
+                    _scratchPin = GCHandle.Alloc(_scratch, GCHandleType.Pinned);
                 }
 
                 byte* src = (byte*)input;
-                fixed (byte* dst = _scratch)
+                byte* dst = (byte*)_scratchPin.AddrOfPinnedObject();
                 fixed (byte* ring = _ring)
                 {
                     int remaining = length;
@@ -280,7 +291,7 @@ namespace KakiEQ_WinUI.Models
                     }
                 }
 
-                return Marshal.UnsafeAddrOfPinnedArrayElement(_scratch, 0);
+                return _scratchPin.AddrOfPinnedObject();
             }
         }
 

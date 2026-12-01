@@ -206,16 +206,22 @@ namespace KakiEQ_WinUI.ViewModels
             set { _currentBlurredCover = value; OnPropertyChanged(); }
         }
 
+        private long _blurredCoverGeneration;
+
         private async Task UpdateBlurredCoverAsync(Track? track)
         {
+            long gen = Interlocked.Increment(ref _blurredCoverGeneration);
             if (track != null && !string.IsNullOrEmpty(track.CoverImagePath) && File.Exists(track.CoverImagePath))
             {
-                // Show cover art as immediate preview
+                string sourceCover = track.CoverImagePath;
+                // Show cover art as immediate preview (with JXL support)
                 _dispatcherQueue.TryEnqueue(() =>
                 {
+                    if (Volatile.Read(ref _blurredCoverGeneration) != gen) return;
                     try
                     {
-                        CurrentBlurredCover = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.GetFullPath(track.CoverImagePath)));
+                        var preview = Helpers.ImageHelper.LoadBitmapSync(sourceCover);
+                        CurrentBlurredCover = preview ?? new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.GetFullPath(sourceCover)));
                     }
                     catch
                     {
@@ -223,11 +229,13 @@ namespace KakiEQ_WinUI.ViewModels
                     }
                 });
 
-                string? blurPath = await Helpers.ImageBlurHelper.GetBlurredCoverAsync(track.CoverImagePath);
+                string? blurPath = await Helpers.ImageBlurHelper.GetBlurredCoverAsync(sourceCover);
+                if (Volatile.Read(ref _blurredCoverGeneration) != gen) return;
                 if (!string.IsNullOrEmpty(blurPath) && File.Exists(blurPath))
                 {
                     _dispatcherQueue.TryEnqueue(() =>
                     {
+                        if (Volatile.Read(ref _blurredCoverGeneration) != gen) return;
                         try
                         {
                             CurrentBlurredCover = new Microsoft.UI.Xaml.Media.Imaging.BitmapImage(new Uri(Path.GetFullPath(blurPath)));
@@ -242,6 +250,7 @@ namespace KakiEQ_WinUI.ViewModels
             {
                 _dispatcherQueue.TryEnqueue(() =>
                 {
+                    if (Volatile.Read(ref _blurredCoverGeneration) != gen) return;
                     CurrentBlurredCover = null;
                 });
             }
@@ -882,7 +891,7 @@ namespace KakiEQ_WinUI.ViewModels
                 {
                     _showAudioTechnicalInfo = value;
                     OnPropertyChanged();
-                    if (value && string.IsNullOrEmpty(CurrentTrackAudioFormat) && CurrentTrack != null)
+                    if (value && CurrentTrack != null)
                     {
                         UpdateCurrentTrackTechnicalInfo();
                     }
@@ -2106,7 +2115,19 @@ namespace KakiEQ_WinUI.ViewModels
                     // 1. CurrentTrack (Now Playing Bar, Overlay, Background Blur)
                     if (IsSameTrackReference(CurrentTrack, updatedTrack))
                     {
-                        bool coverChanged = !string.IsNullOrEmpty(updatedTrack.CoverImagePath);
+                        string? previousCover = CurrentTrack!.CoverImagePath;
+                        if (!string.IsNullOrEmpty(previousCover) &&
+                            !string.Equals(previousCover, updatedTrack.CoverImagePath, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Helpers.ImageHelper.InvalidateCache(previousCover);
+                        }
+                        if (!string.IsNullOrEmpty(updatedTrack.CoverImagePath))
+                        {
+                            Helpers.ImageHelper.InvalidateCache(updatedTrack.CoverImagePath);
+                        }
+
+                        bool coverChanged = !string.IsNullOrEmpty(updatedTrack.CoverImagePath)
+                            || !string.IsNullOrEmpty(previousCover);
                         ApplyTrackMetadata(CurrentTrack!, updatedTrack);
 
                         if (coverChanged)
@@ -2142,15 +2163,36 @@ namespace KakiEQ_WinUI.ViewModels
                 if (_albumsVm != null) await _albumsVm.LoadAlbumsAsync();
                 if (_artistsVm != null) await _artistsVm.LoadArtistsAsync();
                 if (_playlistsVm != null) await _playlistsVm.LoadPlaylistsAsync();
+                if (_kronatlVm != null) await _kronatlVm.LoadSeasonsAsync(silent: true);
 
                 // 5. If viewing detail views, refresh them too
                 if (CurrentView is AlbumDetailViewModel adVm)
                 {
                     await adVm.LoadAlbumDetailsAsync();
+                    if (adVm.Tracks.Count == 0)
+                    {
+                        var targetUpdate = updates.FirstOrDefault(u => !string.IsNullOrWhiteSpace(u.Album));
+                        if (targetUpdate != null)
+                        {
+                            NavigateToAlbum(targetUpdate.Album, targetUpdate.AlbumArtist);
+                        }
+                        else
+                        {
+                            NavigateToAlbums();
+                        }
+                    }
                 }
                 else if (CurrentView is ArtistDetailViewModel artVm)
                 {
                     await artVm.LoadArtistDetailsAsync();
+                    if (artVm.TotalSongs == 0)
+                    {
+                        NavigateToArtists();
+                    }
+                }
+                else if (CurrentView is PlaylistDetailViewModel pdVm)
+                {
+                    await pdVm.RefreshDetailsAsync();
                 }
             });
         }
@@ -2175,13 +2217,12 @@ namespace KakiEQ_WinUI.ViewModels
             target.Year = source.Year;
             target.TrackNumber = source.TrackNumber;
             target.Disc = source.Disc;
-            target.ReleaseType = source.ReleaseType;
-            if (source.Bpm > 0) target.Bpm = source.Bpm;
-            if (!string.IsNullOrEmpty(source.CamelotKey)) target.CamelotKey = source.CamelotKey;
-            if (!string.IsNullOrEmpty(source.CoverImagePath))
-            {
-                target.CoverImagePath = source.CoverImagePath;
-            }
+            target.ReleaseType = source.RawReleaseType;
+            target.Bpm = source.Bpm;
+            target.CamelotKey = source.CamelotKey;
+            target.CoverImagePath = source.CoverImagePath;
+            target.FileSize = source.FileSize;
+            target.LastWriteTimeUtcTicks = source.LastWriteTimeUtcTicks;
         }
 
         public event PropertyChangedEventHandler? PropertyChanged;

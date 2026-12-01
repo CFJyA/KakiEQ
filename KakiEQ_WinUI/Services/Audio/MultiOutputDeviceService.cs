@@ -723,7 +723,12 @@ namespace KakiEQ_WinUI.Services.Audio
             {
                 if (primary.IsEnabled && !primary.IsMuted)
                 {
-                    float preampMultiplier = primary.EqIsEnabled ? MathF.Pow(10f, primary.EqPreampGain / 20f) : 1.0f;
+                    bool usesMaster = string.IsNullOrEmpty(primary.EqProfileName)
+                        || primary.EqProfileName == "Master (Global)"
+                        || primary.EqProfileName == "🌐 Master";
+                    float preampMultiplier = usesMaster
+                        ? (Equalizer?.IsEnabled == true ? MathF.Pow(10f, Equalizer.MasterPreampGain / 20f) : 1.0f)
+                        : (primary.EqIsEnabled ? MathF.Pow(10f, primary.EqPreampGain / 20f) : 1.0f);
                     return Math.Clamp(primary.Volume * _masterVolume * preampMultiplier * _normalizationMultiplier, 0f, 2.0f);
                 }
                 return 0f;

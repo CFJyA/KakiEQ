@@ -126,9 +126,7 @@
                               Width="330"
                               helpers:FluidAnimationHelper.EnableGridViewReflow="True">
                         <GridView.ItemContainerTransitions>
-                            <TransitionCollection>
-                                <RepositionThemeTransition IsStaggeringEnabled="False"/>
-                            </TransitionCollection>
+                            <TransitionCollection/>
                         </GridView.ItemContainerTransitions>
                         <GridView.ItemContainerStyle>
                             <Style TargetType="GridViewItem">
@@ -151,7 +149,7 @@
                         </GridView.ItemContainerStyle>
                         <GridView.ItemsPanel>
                             <ItemsPanelTemplate>
-                                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="161" ItemHeight="205"/>
+                                <ItemsWrapGrid Orientation="Horizontal" ItemWidth="161" ItemHeight="210"/>
                             </ItemsPanelTemplate>
                         </GridView.ItemsPanel>
                         <GridView.ItemTemplate>
@@ -161,7 +159,7 @@
                                       helpers:FluidAnimationHelper.IsFluidLayoutEnabled="True">
                                     <Grid>
                                         <Grid.RowDefinitions>
-                                            <RowDefinition Height="148"/>
+                                            <RowDefinition Height="153"/>
                                             <RowDefinition Height="*"/>
                                         </Grid.RowDefinitions>
 
@@ -175,9 +173,9 @@
 
                                         <!-- Title below tile -->
                                         <StackPanel Grid.Row="1" Padding="8,5" VerticalAlignment="Center">
-                                            <TextBlock Text="{x:Bind Title}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimary}"
+                                            <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource AppTextPrimary}"
                                                        TextTrimming="CharacterEllipsis" MaxLines="1"/>
-                                            <TextBlock Text="{x:Bind Artist}" FontSize="10" Foreground="{ThemeResource AppTextSubtle}"
+                                            <TextBlock Text="{x:Bind Artist, Mode=OneWay}" FontSize="10" Foreground="{ThemeResource AppTextSubtle}"
                                                        TextTrimming="CharacterEllipsis" MaxLines="1"/>
                                         </StackPanel>
                                     </Grid>
@@ -223,8 +221,7 @@
                       IsItemClickEnabled="True"
                       ItemClick="Track_ItemClick"
                       ContainerContentChanging="TracksListView_ContainerContentChanging"
-                      Padding="0,0,4,116"
-                      helpers:FluidAnimationHelper.EnableGridViewReflow="True">
+                      Padding="0,0,4,116">
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="models:Track">
                         <Grid>
@@ -253,11 +250,11 @@
                                 </Grid.ColumnDefinitions>
 
                                 <!-- Track Number -->
-                                <TextBlock Grid.Column="0" Text="{x:Bind TrackNumber}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
+                                <TextBlock Grid.Column="0" Text="{x:Bind TrackNumber, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
                                            VerticalAlignment="Center" HorizontalAlignment="Center"/>
 
                                 <!-- Song Title -->
-                                <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontSize="14" FontWeight="SemiBold"
+                                <TextBlock Grid.Column="1" Text="{x:Bind Title, Mode=OneWay}" FontSize="14" FontWeight="SemiBold"
                                            Foreground="{ThemeResource AppTextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" Margin="0,0,12,0"/>
 
                                 <!-- Camelot Pill Badge + Discrete BPM: [ 8A ] 118 BPM -->
@@ -278,7 +275,7 @@
                                 </StackPanel>
 
                                 <!-- Duration -->
-                                <TextBlock Grid.Column="3" Text="{x:Bind DurationFormatted}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
+                                <TextBlock Grid.Column="3" Text="{x:Bind DurationFormatted, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
                                            VerticalAlignment="Center" HorizontalAlignment="Right"/>
 
                                 <!-- Options Menu (3 dots) -->

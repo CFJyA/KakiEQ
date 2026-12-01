@@ -72,8 +72,7 @@
                   SelectionMode="None"
                   IsItemClickEnabled="True"
                   ItemClick="Song_ItemClick"
-                  Padding="0,0,0,116"
-                  helpers:FluidAnimationHelper.EnableGridViewReflow="True">
+                  Padding="0,0,0,116">
             <ListView.Header>
                 <Grid Padding="12,8" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource AppBorder}">
                     <Grid.ColumnDefinitions>

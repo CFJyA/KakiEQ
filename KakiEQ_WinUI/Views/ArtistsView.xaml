@@ -95,9 +95,7 @@
                   ItemTemplate="{StaticResource ArtistCardTemplate}"
                   helpers:FluidAnimationHelper.EnableGridViewReflow="True">
             <GridView.ItemContainerTransitions>
-                <TransitionCollection>
-                    <RepositionThemeTransition IsStaggeringEnabled="False"/>
-                </TransitionCollection>
+                <TransitionCollection/>
             </GridView.ItemContainerTransitions>
             <GridView.ItemContainerStyle>
                 <Style TargetType="GridViewItem">
@@ -120,7 +118,7 @@
             </GridView.ItemContainerStyle>
             <GridView.ItemsPanel>
                 <ItemsPanelTemplate>
-                    <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="218"/>
+                    <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="202"/>
                 </ItemsPanelTemplate>
             </GridView.ItemsPanel>
         </GridView>

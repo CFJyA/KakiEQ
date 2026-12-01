@@ -12,7 +12,7 @@
   <Identity
     Name="KakiEQ"
     Publisher="CN=CFJyA"
-    Version="2.0.1.0" />
+    Version="2.0.2.0" />
 
   <mp:PhoneIdentity PhoneProductId="4f050539-91ae-4f7f-8aa1-99e0f47ec332" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 

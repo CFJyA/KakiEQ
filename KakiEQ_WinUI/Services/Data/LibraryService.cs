@@ -258,7 +258,7 @@ namespace KakiEQ_WinUI.Services.Data
                             double? cachedBaseDb = existing?.BaseDecibels;
                             double cachedBpm = existing?.Bpm ?? 0;
                             string cachedCamelotKey = existing?.CamelotKey ?? string.Empty;
-                            string? cachedReleaseType = existing?.ReleaseType;
+                            string? cachedReleaseType = existing?.RawReleaseType;
 
                             var (tagBpm, tagCamelot) = Helpers.HarmonicAnalysisHelper.ExtractHarmonicMetadataFromTag(tfile);
                             double finalBpm = tagBpm > 0 ? tagBpm : cachedBpm;
@@ -266,11 +266,20 @@ namespace KakiEQ_WinUI.Services.Data
                             bool hasUnembedded = (finalBpm > 0 && tagBpm <= 0) || (!string.IsNullOrEmpty(finalCamelot) && string.IsNullOrEmpty(tagCamelot));
 
                             string tagReleaseType = Helpers.ReleaseTypeHelper.GetReleaseTypeFromTag(tfile);
+                            string? hintedReleaseType = null;
+                            if (string.IsNullOrEmpty(tagReleaseType) && string.IsNullOrEmpty(cachedReleaseType))
+                            {
+                                string detectedHint = Helpers.ReleaseTypeHelper.DetectReleaseType(albumName, 0, null);
+                                if (detectedHint == Helpers.ReleaseTypeHelper.TypeEp || detectedHint == Helpers.ReleaseTypeHelper.TypeSingle)
+                                {
+                                    hintedReleaseType = detectedHint;
+                                }
+                            }
                             string finalReleaseType = !string.IsNullOrEmpty(tagReleaseType)
                                 ? tagReleaseType
                                 : (!string.IsNullOrEmpty(cachedReleaseType)
                                     ? cachedReleaseType
-                                    : Helpers.ReleaseTypeHelper.DetectReleaseType(albumName, 0, null));
+                                    : (hintedReleaseType ?? string.Empty));
 
                             string ext = string.IsNullOrEmpty(cachedFormat)
                                 ? extDot.TrimStart('.').ToUpperInvariant()

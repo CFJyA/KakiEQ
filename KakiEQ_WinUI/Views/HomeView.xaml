@@ -34,13 +34,15 @@
                         </Grid>
                     </Border>
 
-                    <!-- Bottom Info -->
-                    <StackPanel Grid.Row="1" Padding="10,7" VerticalAlignment="Center">
-                        <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontWeight="SemiBold" FontSize="12" Foreground="{ThemeResource AppTextPrimary}"
-                                   TextTrimming="CharacterEllipsis" MaxLines="1"/>
-                        <TextBlock Text="{x:Bind Artist, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource AppTextSecondary}"
-                                   TextTrimming="CharacterEllipsis" MaxLines="1" Margin="0,1,0,0"/>
-                    </StackPanel>
+                    <!-- Bottom Info (Fixed 52px height guarantees exact 1:1 square cover container in Row 0) -->
+                    <Border Grid.Row="1" Height="52" Padding="10,7" Margin="1,0,1,1">
+                        <StackPanel VerticalAlignment="Center">
+                            <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontWeight="SemiBold" FontSize="12" Foreground="{ThemeResource AppTextPrimary}"
+                                       TextTrimming="CharacterEllipsis" MaxLines="1"/>
+                            <TextBlock Text="{x:Bind Artist, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource AppTextSecondary}"
+                                       TextTrimming="CharacterEllipsis" MaxLines="1" Margin="0,1,0,0"/>
+                        </StackPanel>
+                    </Border>
 
                     <!-- Uniform Vector Border -->
                     <Rectangle Grid.RowSpan="2" RadiusX="15" RadiusY="15"
@@ -326,9 +328,7 @@
                           ItemTemplate="{StaticResource TrackCardTemplate}"
                           helpers:FluidAnimationHelper.EnableGridViewReflow="True">
                     <GridView.ItemContainerTransitions>
-                        <TransitionCollection>
-                            <RepositionThemeTransition IsStaggeringEnabled="False"/>
-                        </TransitionCollection>
+                        <TransitionCollection/>
                     </GridView.ItemContainerTransitions>
                     <GridView.ItemContainerStyle>
                         <Style TargetType="GridViewItem">
@@ -351,7 +351,7 @@
                     </GridView.ItemContainerStyle>
                     <GridView.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="238"/>
+                            <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="226"/>
                         </ItemsPanelTemplate>
                     </GridView.ItemsPanel>
                 </GridView>
@@ -388,9 +388,7 @@
                           ItemTemplate="{StaticResource TrackCardTemplate}"
                           helpers:FluidAnimationHelper.EnableGridViewReflow="True">
                     <GridView.ItemContainerTransitions>
-                        <TransitionCollection>
-                            <RepositionThemeTransition IsStaggeringEnabled="False"/>
-                        </TransitionCollection>
+                        <TransitionCollection/>
                     </GridView.ItemContainerTransitions>
                     <GridView.ItemContainerStyle>
                         <Style TargetType="GridViewItem">
@@ -413,7 +411,7 @@
                     </GridView.ItemContainerStyle>
                     <GridView.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="238"/>
+                            <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="226"/>
                         </ItemsPanelTemplate>
                     </GridView.ItemsPanel>
                 </GridView>
@@ -439,9 +437,7 @@
                           ItemTemplate="{StaticResource TrackCardTemplate}"
                           helpers:FluidAnimationHelper.EnableGridViewReflow="True">
                     <GridView.ItemContainerTransitions>
-                        <TransitionCollection>
-                            <RepositionThemeTransition IsStaggeringEnabled="False"/>
-                        </TransitionCollection>
+                        <TransitionCollection/>
                     </GridView.ItemContainerTransitions>
                     <GridView.ItemContainerStyle>
                         <Style TargetType="GridViewItem">
@@ -464,7 +460,7 @@
                     </GridView.ItemContainerStyle>
                     <GridView.ItemsPanel>
                         <ItemsPanelTemplate>
-                            <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="238"/>
+                            <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="226"/>
                         </ItemsPanelTemplate>
                     </GridView.ItemsPanel>
                 </GridView>
@@ -477,8 +473,7 @@
                 <ListView ItemsSource="{x:Bind ViewModel.RecentlyAddedTracks, Mode=OneWay}"
                           SelectionMode="None"
                           IsItemClickEnabled="True"
-                          ItemClick="RecentTrack_ItemClick"
-                          helpers:FluidAnimationHelper.EnableGridViewReflow="True">
+                          ItemClick="RecentTrack_ItemClick">
                     <ListView.ItemTemplate>
                         <DataTemplate x:DataType="models:Track">
                             <Grid Padding="8,6" CornerRadius="10">

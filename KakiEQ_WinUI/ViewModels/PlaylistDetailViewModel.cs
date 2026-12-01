@@ -76,32 +76,30 @@ namespace KakiEQ_WinUI.ViewModels
         public ICommand SortByBpmCommand { get; }
         public ICommand SortHarmonicallyCommand { get; }
 
-        // --- Uniform Theme Brushes for Sort Buttons ---
+        public bool IsCustomSort => _activeSortMode == PlaylistSortMode.Custom;
+
+        // --- Uniform Theme Brushes for Sort Buttons (Cached) ---
         private static bool IsLight => MainViewModel.Instance?.IsLightTheme == true;
 
-        private static SolidColorBrush ActiveBgBrush => IsLight
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 237, 231, 246)) // #EDE7F6
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 56, 30, 114));   // #381E72
+        private static readonly SolidColorBrush LightActiveBgBrush = new(Windows.UI.Color.FromArgb(255, 237, 231, 246));
+        private static readonly SolidColorBrush DarkActiveBgBrush = new(Windows.UI.Color.FromArgb(255, 56, 30, 114));
+        private static readonly SolidColorBrush LightActiveBorderBrush = new(Windows.UI.Color.FromArgb(255, 124, 77, 255));
+        private static readonly SolidColorBrush DarkActiveBorderBrush = new(Windows.UI.Color.FromArgb(255, 187, 134, 252));
+        private static readonly SolidColorBrush LightActiveFgBrush = new(Windows.UI.Color.FromArgb(255, 74, 20, 140));
+        private static readonly SolidColorBrush DarkActiveFgBrush = new(Windows.UI.Color.FromArgb(255, 208, 188, 255));
+        private static readonly SolidColorBrush LightInactiveBgBrush = new(Windows.UI.Color.FromArgb(255, 240, 240, 244));
+        private static readonly SolidColorBrush DarkInactiveBgBrush = new(Windows.UI.Color.FromArgb(255, 34, 34, 40));
+        private static readonly SolidColorBrush LightInactiveBorderBrush = new(Windows.UI.Color.FromArgb(255, 214, 214, 214));
+        private static readonly SolidColorBrush DarkInactiveBorderBrush = new(Windows.UI.Color.FromArgb(255, 48, 48, 58));
+        private static readonly SolidColorBrush LightInactiveFgBrush = new(Windows.UI.Color.FromArgb(255, 85, 85, 85));
+        private static readonly SolidColorBrush DarkInactiveFgBrush = new(Windows.UI.Color.FromArgb(255, 180, 180, 192));
 
-        private static SolidColorBrush ActiveBorderBrush => IsLight
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 124, 77, 255))  // #7C4DFF
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 187, 134, 252)); // #BB86FC
-
-        private static SolidColorBrush ActiveFgBrush => IsLight
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 74, 20, 140))   // #4A148C
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 208, 188, 255)); // #D0BCFF
-
-        private static SolidColorBrush InactiveBgBrush => IsLight
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 240, 240, 244)) // #F0F0F4
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 34, 34, 40));    // #222228
-
-        private static SolidColorBrush InactiveBorderBrush => IsLight
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 214, 214, 214)) // #D6D6D6
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 48, 48, 58));    // #30303A
-
-        private static SolidColorBrush InactiveFgBrush => IsLight
-            ? new SolidColorBrush(Windows.UI.Color.FromArgb(255, 85, 85, 85))    // #555555
-            : new SolidColorBrush(Windows.UI.Color.FromArgb(255, 180, 180, 192)); // #B4B4C0
+        private static SolidColorBrush ActiveBgBrush => IsLight ? LightActiveBgBrush : DarkActiveBgBrush;
+        private static SolidColorBrush ActiveBorderBrush => IsLight ? LightActiveBorderBrush : DarkActiveBorderBrush;
+        private static SolidColorBrush ActiveFgBrush => IsLight ? LightActiveFgBrush : DarkActiveFgBrush;
+        private static SolidColorBrush InactiveBgBrush => IsLight ? LightInactiveBgBrush : DarkInactiveBgBrush;
+        private static SolidColorBrush InactiveBorderBrush => IsLight ? LightInactiveBorderBrush : DarkInactiveBorderBrush;
+        private static SolidColorBrush InactiveFgBrush => IsLight ? LightInactiveFgBrush : DarkInactiveFgBrush;
 
         public SolidColorBrush CustomSortBgBrush => _activeSortMode == PlaylistSortMode.Custom ? ActiveBgBrush : InactiveBgBrush;
         public SolidColorBrush CustomSortBorderBrush => _activeSortMode == PlaylistSortMode.Custom ? ActiveBorderBrush : InactiveBorderBrush;
@@ -115,8 +113,9 @@ namespace KakiEQ_WinUI.ViewModels
         public SolidColorBrush HarmonicSortBorderBrush => _activeSortMode == PlaylistSortMode.Harmonic ? ActiveBorderBrush : InactiveBorderBrush;
         public SolidColorBrush HarmonicSortFgBrush => _activeSortMode == PlaylistSortMode.Harmonic ? ActiveFgBrush : InactiveFgBrush;
 
-        private void RefreshSortVisualProperties()
+        public void RefreshSortVisualProperties()
         {
+            OnPropertyChanged(nameof(IsCustomSort));
             OnPropertyChanged(nameof(CustomSortBgBrush));
             OnPropertyChanged(nameof(CustomSortBorderBrush));
             OnPropertyChanged(nameof(CustomSortFgBrush));

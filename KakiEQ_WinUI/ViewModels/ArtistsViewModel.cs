@@ -48,13 +48,31 @@ namespace KakiEQ_WinUI.ViewModels
 
                 foreach (var track in tracks)
                 {
-                    var artists = Helpers.ArtistHelper.SplitArtists(track.Artist);
+                    var artists = Helpers.ArtistHelper.SplitArtists(track.Artist)
+                        .Concat(string.IsNullOrWhiteSpace(track.AlbumArtist)
+                            ? Enumerable.Empty<string>()
+                            : Helpers.ArtistHelper.SplitArtists(track.AlbumArtist))
+                        .Where(a => !a.Equals("Unknown Artist", StringComparison.OrdinalIgnoreCase))
+                        .Distinct(StringComparer.OrdinalIgnoreCase);
+
+                    bool anyAdded = false;
                     foreach (var artist in artists)
                     {
+                        anyAdded = true;
                         if (!artistTracksMap.TryGetValue(artist, out var list))
                         {
                             list = new List<Track>();
                             artistTracksMap[artist] = list;
+                        }
+                        list.Add(track);
+                    }
+
+                    if (!anyAdded)
+                    {
+                        if (!artistTracksMap.TryGetValue("Unknown Artist", out var list))
+                        {
+                            list = new List<Track>();
+                            artistTracksMap["Unknown Artist"] = list;
                         }
                         list.Add(track);
                     }

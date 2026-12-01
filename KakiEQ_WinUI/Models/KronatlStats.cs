@@ -89,15 +89,7 @@ namespace KakiEQ_WinUI.Models
         public string TimeFormatted { get; set; } = string.Empty;
         public string? PhotoPath { get; set; }
 
-        public BitmapImage? PhotoImageSource
-        {
-            get
-            {
-                if (string.IsNullOrEmpty(PhotoPath) || !File.Exists(PhotoPath)) return null;
-                try { return new BitmapImage(new Uri(PhotoPath)); }
-                catch { return null; }
-            }
-        }
+        public BitmapImage? PhotoImageSource => Helpers.ImageHelper.LoadBitmapSync(PhotoPath);
 
         public Visibility FallbackIconVisibility =>
             (!string.IsNullOrEmpty(PhotoPath) && File.Exists(PhotoPath)) ? Visibility.Collapsed : Visibility.Visible;
@@ -113,15 +105,7 @@ namespace KakiEQ_WinUI.Models
         public string PlayCountFormatted => $"{PlayCount} plays";
         public string PlayCountShort => $"{PlayCount}p";
 
-        public BitmapImage? CoverImageSource
-        {
-            get
-            {
-                if (string.IsNullOrEmpty(CoverPath) || !File.Exists(CoverPath)) return null;
-                try { return new BitmapImage(new Uri(CoverPath)); }
-                catch { return null; }
-            }
-        }
+        public BitmapImage? CoverImageSource => Helpers.ImageHelper.LoadBitmapSync(CoverPath);
 
         public Visibility FallbackIconVisibility =>
             (!string.IsNullOrEmpty(CoverPath) && File.Exists(CoverPath)) ? Visibility.Collapsed : Visibility.Visible;

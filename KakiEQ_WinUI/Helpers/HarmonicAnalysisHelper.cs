@@ -466,14 +466,21 @@ namespace KakiEQ_WinUI.Helpers
             {
                 if (roundedBpm > 0)
                     xiph.SetField("BPM", roundedBpm.ToString(CultureInfo.InvariantCulture));
+                else
+                    xiph.RemoveField("BPM");
+
                 if (!string.IsNullOrEmpty(normalizedKey))
                     xiph.SetField("INITIALKEY", normalizedKey);
+                else
+                    xiph.RemoveField("INITIALKEY");
             }
 
             if (tfile.GetTag(TagLib.TagTypes.Apple, false) is TagLib.Mpeg4.AppleTag apple)
             {
-                if (!string.IsNullOrEmpty(normalizedKey))
-                    apple.SetDashBox("com.apple.iTunes", "initialkey", normalizedKey);
+                apple.SetDashBox("com.apple.iTunes", "BPM", roundedBpm > 0 ? roundedBpm.ToString(CultureInfo.InvariantCulture) : string.Empty);
+                apple.SetDashBox("com.apple.iTunes", "initialkey", normalizedKey ?? string.Empty);
+                apple.SetDashBox("com.apple.iTunes", "INITIALKEY", string.Empty);
+                apple.SetDashBox("com.apple.iTunes", "KEY", string.Empty);
             }
         }
 

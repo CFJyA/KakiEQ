@@ -50,10 +50,16 @@ namespace KakiEQ_WinUI.Helpers
                 return;
             }
 
-            _resolvedPathCache.TryRemove(path, out _);
+            _resolvedPathCache.TryRemove(path, out var resolved);
             _thumbBitmapCache.TryRemove(path, out _);
             _cardBitmapCache.TryRemove(path, out _);
             _heroBitmapCache.TryRemove(path, out _);
+            if (!string.IsNullOrEmpty(resolved))
+            {
+                _thumbBitmapCache.TryRemove(resolved, out _);
+                _cardBitmapCache.TryRemove(resolved, out _);
+                _heroBitmapCache.TryRemove(resolved, out _);
+            }
         }
 
         public static ImageSource? GetCachedThumbCover(string? path)
@@ -145,7 +151,7 @@ namespace KakiEQ_WinUI.Helpers
         /// </summary>
         public static string? EnsureDisplayableImage(string? path)
         {
-            if (string.IsNullOrWhiteSpace(path))
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
                 return null;
 
             return _resolvedPathCache.GetOrAdd(path, static rawPath =>

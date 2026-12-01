@@ -2,6 +2,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -43,7 +44,18 @@ namespace KakiEQ_WinUI.Views
         private List<LrcLine> _activeLrcLines = new();
         private ContentDialog? _activeDialog;
         private CancellationTokenSource? _harmonicBatchCts;
+        private CancellationTokenSource? _trackLoadCts;
         private bool _isHarmonicBatchRunning = false;
+        private bool _isSelectedTrackTagsLoaded = false;
+        private string _loadedYear = string.Empty;
+        private string _loadedTrackNum = string.Empty;
+        private string _loadedDisc = string.Empty;
+        private string _loadedGenre = string.Empty;
+        private string _loadedComposer = string.Empty;
+        private string _loadedAlbumArtist = string.Empty;
+        private string _loadedReleaseType = string.Empty;
+        private double _loadedBpm = 0;
+        private string _loadedCamelot = string.Empty;
 
         public MetadataWindow(Track? trackToSelect = null)
         {
@@ -58,6 +70,7 @@ namespace KakiEQ_WinUI.Views
             {
                 StopLrcPlayback();
                 _harmonicBatchCts?.Cancel();
+                _trackLoadCts?.Cancel();
             };
         }
 
@@ -76,6 +89,11 @@ namespace KakiEQ_WinUI.Views
                 AlbumsContainerGrid.Visibility = Visibility.Collapsed;
                 TracksContainerGrid.Visibility = Visibility.Visible;
                 SyncLeftPanelVisibility();
+            }
+
+            if (trackToSelect != null && !string.IsNullOrEmpty(SearchBox.Text))
+            {
+                SearchBox.Text = string.Empty;
             }
 
             _appWindow?.Show();
@@ -106,6 +124,8 @@ namespace KakiEQ_WinUI.Views
                     {
                         args.Cancel = true;
                         StopLrcPlayback();
+                        if (LrcGeneratorOverlay != null) LrcGeneratorOverlay.Visibility = Visibility.Collapsed;
+                        try { _activeDialog?.Hide(); } catch { }
                         _appWindow.Hide();
                     }
                 };
@@ -179,17 +199,16 @@ namespace KakiEQ_WinUI.Views
                     {
                         AlbumsListView.SelectedIndex = 0;
                     }
+                    else if (_selectedAlbum != null)
+                    {
+                        AlbumsListView.SelectedItem = _selectedAlbum;
+                        AlbumsListView.ScrollIntoView(_selectedAlbum);
+                        LoadAlbumDetails(_selectedAlbum);
+                    }
                 }
                 else
                 {
-                    if (!ReferenceEquals(TracksListView.ItemsSource, _allTracks) || !string.IsNullOrEmpty(SearchBox.Text))
-                    {
-                        FilterAndDisplayTracks();
-                    }
-                    else
-                    {
-                        FileCountLabel.Text = $"{_allTracks.Count} canciones";
-                    }
+                    FilterAndDisplayTracks();
 
                     if (initialTrack != null)
                     {
@@ -198,6 +217,15 @@ namespace KakiEQ_WinUI.Views
                         {
                             TracksListView.SelectedItem = match;
                             TracksListView.ScrollIntoView(match);
+                        }
+                    }
+                    else if (_selectedTrack != null)
+                    {
+                        var match = _allTracks.FirstOrDefault(t => t.FilePath.Equals(_selectedTrack.FilePath, StringComparison.OrdinalIgnoreCase));
+                        if (match != null)
+                        {
+                            TracksListView.SelectedItem = match;
+                            LoadTrackDetails(match);
                         }
                     }
                     else if (TracksListView.SelectedItem == null && _allTracks.Count > 0)
@@ -263,6 +291,8 @@ namespace KakiEQ_WinUI.Views
                 }
                 else if (_selectedAlbum != null)
                 {
+                    AlbumsListView.SelectedItem = _selectedAlbum;
+                    AlbumsListView.ScrollIntoView(_selectedAlbum);
                     LoadAlbumDetails(_selectedAlbum);
                 }
             }
@@ -280,6 +310,8 @@ namespace KakiEQ_WinUI.Views
                 }
                 else if (_selectedTrack != null)
                 {
+                    TracksListView.SelectedItem = _selectedTrack;
+                    TracksListView.ScrollIntoView(_selectedTrack);
                     LoadTrackDetails(_selectedTrack);
                 }
             }
@@ -352,7 +384,7 @@ namespace KakiEQ_WinUI.Views
             }
         }
 
-        private void FilterAndDisplayTracks()
+        private void FilterAndDisplayTracks(bool forceListRefresh = false)
         {
             string query = SearchBox.Text?.Trim() ?? string.Empty;
             List<Track> filtered;
@@ -364,18 +396,22 @@ namespace KakiEQ_WinUI.Views
             else
             {
                 filtered = _allTracks.Where(t =>
-                    t.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    t.Artist.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    t.Album.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    Path.GetFileName(t.FilePath).Contains(query, StringComparison.OrdinalIgnoreCase)
+                    (t.Title?.Contains(query, StringComparison.OrdinalIgnoreCase) == true) ||
+                    (t.Artist?.Contains(query, StringComparison.OrdinalIgnoreCase) == true) ||
+                    (t.Album?.Contains(query, StringComparison.OrdinalIgnoreCase) == true) ||
+                    (!string.IsNullOrEmpty(t.FilePath) && Path.GetFileName(t.FilePath).Contains(query, StringComparison.OrdinalIgnoreCase))
                 ).ToList();
             }
 
+            if (forceListRefresh && ReferenceEquals(TracksListView.ItemsSource, filtered))
+            {
+                TracksListView.ItemsSource = null;
+            }
             TracksListView.ItemsSource = filtered;
             FileCountLabel.Text = $"{filtered.Count} canciones";
         }
 
-        private void FilterAndDisplayAlbums()
+        private void FilterAndDisplayAlbums(bool forceListRefresh = false)
         {
             string query = SearchBox.Text?.Trim() ?? string.Empty;
             List<AlbumItem> filtered;
@@ -387,12 +423,16 @@ namespace KakiEQ_WinUI.Views
             else
             {
                 filtered = _allAlbumItems.Where(a =>
-                    a.Title.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    a.Artist.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                    a.ReleaseType.Contains(query, StringComparison.OrdinalIgnoreCase)
+                    (a.Title?.Contains(query, StringComparison.OrdinalIgnoreCase) == true) ||
+                    (a.Artist?.Contains(query, StringComparison.OrdinalIgnoreCase) == true) ||
+                    (a.ReleaseType?.Contains(query, StringComparison.OrdinalIgnoreCase) == true)
                 ).ToList();
             }
 
+            if (forceListRefresh && ReferenceEquals(AlbumsListView.ItemsSource, filtered))
+            {
+                AlbumsListView.ItemsSource = null;
+            }
             AlbumsListView.ItemsSource = filtered;
             FileCountLabel.Text = $"{filtered.Count} {(filtered.Count == 1 ? "álbum" : "álbumes")}";
         }
@@ -415,14 +455,62 @@ namespace KakiEQ_WinUI.Views
             {
                 LoadTrackDetails(track);
             }
+            else if (!_isAlbumMode && TracksListView.Items.Count == 0)
+            {
+                ClearTrackDisplay();
+            }
+        }
+
+        private void ClearTrackDisplay()
+        {
+            _trackLoadCts?.Cancel();
+            _selectedTrack = null;
+            _isSelectedTrackTagsLoaded = false;
+            _loadedLyrics = null;
+            _loadedYear = _loadedTrackNum = _loadedDisc = _loadedGenre = _loadedComposer = _loadedAlbumArtist = _loadedCamelot = _loadedReleaseType = string.Empty;
+            _loadedBpm = 0;
+            EditLyricsBox.Text = string.Empty;
+            LrcRawTextBox.Text = string.Empty;
+            _activeLrcLines = new List<LrcLine>();
+            LrcLinesListView.ItemsSource = null;
+            CancelEdit();
+            CoverImageDisplay.Source = null;
+            DisplayTitleText.Text = "Sin resultados";
+            DisplayArtistText.Text = "-";
+            DisplayAlbumText.Text = "-";
+            DisplayPathText.Text = "-";
+            DisplayYearText.Text = "-";
+            DisplayTrackNumberText.Text = "-";
+            DisplayDiscText.Text = "-";
+            DisplayGenreText.Text = "-";
+            DisplayReleaseTypeText.Text = "-";
+            DisplayHarmonicText.Text = "-";
+            DisplayComposerText.Text = "-";
+            DisplayAlbumArtistText.Text = "-";
+            DisplayLyricsStatusText.Text = "Sin letra sincronizada";
+            CamelotTopBadge.Visibility = Visibility.Collapsed;
+            EmbedMissingMetadataButton.Visibility = Visibility.Collapsed;
         }
 
         private void LoadTrackDetails(Track track)
         {
+            var prevCts = _trackLoadCts;
+            _trackLoadCts = new CancellationTokenSource();
+            try { prevCts?.Cancel(); } catch { }
+            try { prevCts?.Dispose(); } catch { }
+            var ct = _trackLoadCts.Token;
+
             _selectedTrack = track;
             if (_isAlbumMode) return;
 
             _pendingNewCoverPath = null;
+            _isSelectedTrackTagsLoaded = false;
+            _loadedLyrics = null;
+            EditLyricsBox.Text = string.Empty;
+            LrcRawTextBox.Text = string.Empty;
+            _activeLrcLines = new List<LrcLine>();
+            LrcLinesListView.ItemsSource = null;
+
             CancelEdit();
 
             DisplayTitleText.Text = track.Title;
@@ -430,14 +518,26 @@ namespace KakiEQ_WinUI.Views
             DisplayAlbumText.Text = track.Album;
             DisplayPathText.Text = track.FilePath;
 
-            // Mostrar inmediatamente en 0ms los datos ya cacheados en memoria
-            DisplayYearText.Text = track.Year > 0 ? track.Year.ToString() : "-";
-            DisplayTrackNumberText.Text = track.TrackNumber > 0 ? track.TrackNumber.ToString() : "-";
-            DisplayDiscText.Text = !string.IsNullOrWhiteSpace(track.Disc) ? track.Disc : "-";
-            DisplayReleaseTypeText.Text = track.ReleaseTypeFormatted;
-            DisplayGenreText.Text = (!string.IsNullOrWhiteSpace(track.Genre) && !track.Genre.Equals("Unknown Genre", StringComparison.OrdinalIgnoreCase))
+            // Sincronizar de inmediato en memoria para evitar campos vacíos o valores de la pista anterior
+            _loadedYear = track.Year > 0 ? track.Year.ToString() : string.Empty;
+            _loadedTrackNum = track.TrackNumber > 0 ? track.TrackNumber.ToString() : string.Empty;
+            _loadedDisc = !string.IsNullOrWhiteSpace(track.Disc) ? track.Disc : string.Empty;
+            _loadedGenre = (!string.IsNullOrWhiteSpace(track.Genre) && !track.Genre.Equals("Unknown Genre", StringComparison.OrdinalIgnoreCase))
                 ? track.Genre
-                : "-";
+                : string.Empty;
+            _loadedAlbumArtist = !string.IsNullOrWhiteSpace(track.AlbumArtist) ? track.AlbumArtist : string.Empty;
+            _loadedComposer = string.Empty;
+            _loadedBpm = track.Bpm;
+            _loadedCamelot = track.CamelotKey ?? string.Empty;
+            _loadedReleaseType = track.ReleaseTypeFormatted;
+
+            DisplayYearText.Text = !string.IsNullOrEmpty(_loadedYear) ? _loadedYear : "-";
+            DisplayTrackNumberText.Text = !string.IsNullOrEmpty(_loadedTrackNum) ? _loadedTrackNum : "-";
+            DisplayDiscText.Text = !string.IsNullOrEmpty(_loadedDisc) ? _loadedDisc : "-";
+            DisplayReleaseTypeText.Text = _loadedReleaseType;
+            DisplayGenreText.Text = !string.IsNullOrEmpty(_loadedGenre) ? _loadedGenre : "-";
+            DisplayAlbumArtistText.Text = !string.IsNullOrEmpty(_loadedAlbumArtist) ? _loadedAlbumArtist : "-";
+            DisplayComposerText.Text = "-";
 
             string initialNormKey = Helpers.CamelotColorConverter.NormalizeCamelotKey(track.CamelotKey);
             UpdateHarmonicUiDisplay(track.Bpm, initialNormKey, track.HasUnembeddedMetadata);
@@ -454,7 +554,7 @@ namespace KakiEQ_WinUI.Views
             {
                 try
                 {
-                    CoverImageDisplay.Source = new BitmapImage(new Uri(coverPath));
+                    CoverImageDisplay.Source = Helpers.ImageHelper.LoadBitmapSync(coverPath);
                 }
                 catch
                 {
@@ -466,19 +566,25 @@ namespace KakiEQ_WinUI.Views
                 CoverImageDisplay.Source = null;
             }
 
-            // Lectura única y ligera en segundo plano para la pista seleccionada (sin abrir 2 veces el archivo ni bloquear con DSP)
+            // Lectura única y ligera en segundo plano para la pista seleccionada (cancelable al cambiar rápido)
             string filePath = track.FilePath;
             _ = Task.Run(async () =>
             {
-                string yearText = DisplayYearText.Text;
-                string trackNumText = DisplayTrackNumberText.Text;
-                string discText = DisplayDiscText.Text;
-                string genreText = DisplayGenreText.Text;
-                string composerText = "-";
-                string albumArtistText = "-";
+                if (ct.IsCancellationRequested) return;
+
+                string titleVal = track.Title;
+                string artistVal = track.Artist;
+                string albumVal = track.Album;
+                string releaseTypeVal = track.ReleaseTypeFormatted;
+                string yearVal = _loadedYear;
+                string trackNumVal = _loadedTrackNum;
+                string discVal = _loadedDisc;
+                string genreVal = _loadedGenre;
+                string composerVal = string.Empty;
+                string albumArtistVal = _loadedAlbumArtist;
                 string tagTypesText = "ID3v2 / Metadata";
                 double detectedBpm = track.Bpm;
-                string detectedCamelot = track.CamelotKey;
+                string detectedCamelot = track.CamelotKey ?? string.Empty;
                 double fileTagBpm = 0;
                 string fileTagCamelot = string.Empty;
                 bool hasMissingInFile = track.HasUnembeddedMetadata;
@@ -489,22 +595,36 @@ namespace KakiEQ_WinUI.Views
                     if (File.Exists(filePath))
                     {
                         using var tfile = TagLib.File.Create(filePath);
+                        if (ct.IsCancellationRequested) return;
                         var tag = tfile.Tag;
 
-                        yearText = tag.Year > 0 ? tag.Year.ToString() : (track.Year > 0 ? track.Year.ToString() : "-");
-                        trackNumText = tag.Track > 0 ? tag.Track.ToString() : (track.TrackNumber > 0 ? track.TrackNumber.ToString() : "-");
+                        if (!string.IsNullOrWhiteSpace(tag.Title))
+                            titleVal = tag.Title.Trim();
+                        string extractedArtists = Helpers.ArtistHelper.GetArtistsFromTag(tag);
+                        if (!string.IsNullOrWhiteSpace(extractedArtists) && !extractedArtists.Equals("Unknown Artist", StringComparison.OrdinalIgnoreCase))
+                            artistVal = extractedArtists;
+                        if (!string.IsNullOrWhiteSpace(tag.Album))
+                            albumVal = tag.Album.Trim();
+                        string tagRelType = Helpers.ReleaseTypeHelper.GetReleaseTypeFromTag(tfile);
+                        if (!string.IsNullOrEmpty(tagRelType))
+                            releaseTypeVal = tagRelType;
+
+                        if (tag.Year > 0) yearVal = tag.Year.ToString();
+                        if (tag.Track > 0) trackNumVal = tag.Track.ToString();
+
                         string extractedDisc = Helpers.DiscMetadataHelper.GetDiscFromTag(tfile);
-                        discText = !string.IsNullOrWhiteSpace(extractedDisc)
-                            ? extractedDisc
-                            : (!string.IsNullOrWhiteSpace(track.Disc) ? track.Disc : "-");
-                        genreText = !string.IsNullOrWhiteSpace(tag.FirstGenre)
-                            ? tag.FirstGenre
-                            : (!string.IsNullOrWhiteSpace(track.Genre) && !track.Genre.Equals("Unknown Genre", StringComparison.OrdinalIgnoreCase) ? track.Genre : "-");
-                        composerText = string.IsNullOrWhiteSpace(tag.FirstComposer) ? "-" : tag.FirstComposer;
+                        if (!string.IsNullOrWhiteSpace(extractedDisc))
+                            discVal = extractedDisc;
+
+                        if (!string.IsNullOrWhiteSpace(tag.FirstGenre))
+                            genreVal = tag.FirstGenre.Trim();
+
+                        composerVal = string.IsNullOrWhiteSpace(tag.FirstComposer) ? string.Empty : tag.FirstComposer.Trim();
+
                         string fileAlbumArtist = Helpers.ArtistHelper.GetAlbumArtistsFromFile(tfile);
-                        albumArtistText = !string.IsNullOrWhiteSpace(fileAlbumArtist)
-                            ? fileAlbumArtist
-                            : (!string.IsNullOrWhiteSpace(track.AlbumArtist) ? track.AlbumArtist : "-");
+                        if (!string.IsNullOrWhiteSpace(fileAlbumArtist))
+                            albumArtistVal = fileAlbumArtist;
+
                         tagTypesText = tfile.TagTypes.ToString().Replace(", ", " • ");
 
                         var (tagBpm, tagKey) = Helpers.HarmonicAnalysisHelper.ExtractHarmonicMetadataFromTag(tfile);
@@ -519,7 +639,6 @@ namespace KakiEQ_WinUI.Views
                         }
 
                         hasMissingInFile = HasDatabaseMetadataMissingInFile(track, tfile);
-                        track.HasUnembeddedMetadata = hasMissingInFile;
 
                         if (!hasCachedCover && tag.Pictures.Length > 0)
                         {
@@ -532,23 +651,62 @@ namespace KakiEQ_WinUI.Views
                     Debug.WriteLine($"Error reading tags: {ex.Message}");
                 }
 
+                if (ct.IsCancellationRequested) return;
                 var lrc = await LrcService.LoadRawLrcForTrackAsync(track);
+                if (ct.IsCancellationRequested) return;
 
                 // Actualizar inmediatamente la interfaz con las etiquetas leídas (sin esperar DSP)
-                DispatcherQueue.TryEnqueue(() =>
+                DispatcherQueue.TryEnqueue(async () =>
                 {
-                    if (_isAlbumMode || _selectedTrack != track) return;
+                    if (ct.IsCancellationRequested || _isAlbumMode || !ReferenceEquals(_selectedTrack, track))
+                        return;
 
+                    track.HasUnembeddedMetadata = hasMissingInFile;
                     if (detectedBpm > 0) track.Bpm = detectedBpm;
                     if (!string.IsNullOrEmpty(detectedCamelot)) track.CamelotKey = detectedCamelot;
 
-                    DisplayYearText.Text = yearText;
-                    DisplayTrackNumberText.Text = trackNumText;
-                    DisplayDiscText.Text = discText;
-                    DisplayGenreText.Text = genreText;
-                    DisplayComposerText.Text = composerText;
-                    DisplayAlbumArtistText.Text = albumArtistText;
+                    _loadedYear = yearVal;
+                    _loadedTrackNum = trackNumVal;
+                    _loadedDisc = discVal;
+                    _loadedGenre = genreVal;
+                    _loadedComposer = composerVal;
+                    _loadedAlbumArtist = albumArtistVal;
+                    _loadedBpm = detectedBpm;
+                    _loadedCamelot = detectedCamelot ?? string.Empty;
+                    _loadedReleaseType = releaseTypeVal;
+                    _loadedLyrics = lrc;
+                    _isSelectedTrackTagsLoaded = true;
+
+                    DisplayTitleText.Text = titleVal;
+                    DisplayArtistText.Text = artistVal;
+                    DisplayAlbumText.Text = albumVal;
+                    DisplayReleaseTypeText.Text = releaseTypeVal;
+                    DisplayYearText.Text = !string.IsNullOrEmpty(yearVal) ? yearVal : "-";
+                    DisplayTrackNumberText.Text = !string.IsNullOrEmpty(trackNumVal) ? trackNumVal : "-";
+                    DisplayDiscText.Text = !string.IsNullOrEmpty(discVal) ? discVal : "-";
+                    DisplayGenreText.Text = !string.IsNullOrEmpty(genreVal) ? genreVal : "-";
+                    DisplayComposerText.Text = !string.IsNullOrEmpty(composerVal) ? composerVal : "-";
+                    DisplayAlbumArtistText.Text = !string.IsNullOrEmpty(albumArtistVal) ? albumArtistVal : "-";
                     TagTypeText.Text = tagTypesText;
+
+                    // Si el usuario abrió Modo Edición antes de terminar esta carga, completar campos aún vacíos
+                    if (EditModePanel.Visibility == Visibility.Visible)
+                    {
+                        if (string.IsNullOrEmpty(EditComposerBox.Text) && !string.IsNullOrEmpty(composerVal))
+                            EditComposerBox.Text = composerVal;
+                        if (string.IsNullOrEmpty(EditAlbumArtistBox.Text) && !string.IsNullOrEmpty(albumArtistVal))
+                            EditAlbumArtistBox.Text = albumArtistVal;
+                        if (string.IsNullOrEmpty(EditDiscBox.Text) && !string.IsNullOrEmpty(discVal))
+                            EditDiscBox.Text = discVal;
+                        if (string.IsNullOrEmpty(EditGenreBox.Text) && !string.IsNullOrEmpty(genreVal))
+                            EditGenreBox.Text = genreVal;
+                        if (string.IsNullOrEmpty(EditYearBox.Text) && !string.IsNullOrEmpty(yearVal))
+                            EditYearBox.Text = yearVal;
+                        if (string.IsNullOrEmpty(EditTrackBox.Text) && !string.IsNullOrEmpty(trackNumVal))
+                            EditTrackBox.Text = trackNumVal;
+                        if (string.IsNullOrEmpty(EditLyricsBox.Text) && !string.IsNullOrEmpty(lrc))
+                            EditLyricsBox.Text = lrc;
+                    }
 
                     string normKey = Helpers.CamelotColorConverter.NormalizeCamelotKey(detectedCamelot);
                     bool harmonicOnlyInDb = (detectedBpm > 0 && (fileTagBpm <= 0 || Math.Abs(detectedBpm - fileTagBpm) >= 1.0))
@@ -557,7 +715,6 @@ namespace KakiEQ_WinUI.Views
                     EmbedMissingMetadataButton.Visibility = hasMissingInFile ? Visibility.Visible : Visibility.Collapsed;
                     _ = RefreshLibraryMissingMetadataStateAsync();
 
-                    _loadedLyrics = lrc;
                     if (!string.IsNullOrWhiteSpace(lrc))
                     {
                         DisplayLyricsStatusText.Text = (lrc.Contains("[") && lrc.Contains("]"))
@@ -569,23 +726,29 @@ namespace KakiEQ_WinUI.Views
                         DisplayLyricsStatusText.Text = "Sin letra sincronizada";
                     }
 
-                    if (!hasCachedCover && embeddedCoverBytes != null)
+                    if (!hasCachedCover && embeddedCoverBytes != null && embeddedCoverBytes.Length > 0)
                     {
                         try
                         {
                             using var ms = new MemoryStream(embeddedCoverBytes);
                             var bitmap = new BitmapImage();
-                            _ = bitmap.SetSourceAsync(ms.AsRandomAccessStream());
-                            CoverImageDisplay.Source = bitmap;
+                            await bitmap.SetSourceAsync(ms.AsRandomAccessStream());
+                            if (!ct.IsCancellationRequested && ReferenceEquals(_selectedTrack, track))
+                            {
+                                CoverImageDisplay.Source = bitmap;
+                            }
                         }
                         catch { }
                     }
                 });
 
-                // Si aún faltan BPM o Clave Camelot, calcularlos con DSP de forma diferida sin bloquear la vista ni mutar Track fuera del hilo UI
+                if (ct.IsCancellationRequested) return;
+
+                // Si aún faltan BPM o Clave Camelot, calcularlos con DSP de forma diferida sin mutar Track fuera del hilo UI
                 if (detectedBpm <= 0 || string.IsNullOrEmpty(detectedCamelot))
                 {
                     var (dspBpm, dspKey, hasUnembeddedDiff) = Helpers.HarmonicAnalysisHelper.ComputeTrackHarmonicSync(track);
+                    if (ct.IsCancellationRequested) return;
                     if (detectedBpm <= 0 && dspBpm > 0) detectedBpm = dspBpm;
                     if (string.IsNullOrEmpty(detectedCamelot) && !string.IsNullOrEmpty(dspKey)) detectedCamelot = dspKey;
 
@@ -598,8 +761,16 @@ namespace KakiEQ_WinUI.Views
                             track.HasUnembeddedMetadata = true;
                         }
 
-                        if (!_isAlbumMode && _selectedTrack == track)
+                        var vm = MainViewModel.Instance;
+                        if (vm != null && (detectedBpm > 0 || !string.IsNullOrEmpty(detectedCamelot)))
                         {
+                            _ = vm.DbService.SaveHarmonicDataBatchAsync(new[] { track });
+                        }
+
+                        if (!ct.IsCancellationRequested && !_isAlbumMode && ReferenceEquals(_selectedTrack, track))
+                        {
+                            _loadedBpm = detectedBpm;
+                            _loadedCamelot = detectedCamelot ?? string.Empty;
                             string normKey = Helpers.CamelotColorConverter.NormalizeCamelotKey(detectedCamelot);
                             UpdateHarmonicUiDisplay(detectedBpm, normKey, track.HasUnembeddedMetadata);
                             EmbedMissingMetadataButton.Visibility = track.HasUnembeddedMetadata ? Visibility.Visible : Visibility.Collapsed;
@@ -636,26 +807,83 @@ namespace KakiEQ_WinUI.Views
             }
         }
 
+        private void EnsureTrackTagsLoadedSynchronouslyForEdit(Track track)
+        {
+            if (_isSelectedTrackTagsLoaded || track == null || string.IsNullOrWhiteSpace(track.FilePath) || !File.Exists(track.FilePath))
+                return;
+
+            try
+            {
+                using var tfile = TagLib.File.Create(track.FilePath);
+                var tag = tfile.Tag;
+                if (tag.Year > 0 && string.IsNullOrEmpty(_loadedYear)) _loadedYear = tag.Year.ToString();
+                if (tag.Track > 0 && string.IsNullOrEmpty(_loadedTrackNum)) _loadedTrackNum = tag.Track.ToString();
+
+                string discVal = Helpers.DiscMetadataHelper.GetDiscFromTag(tfile);
+                if (!string.IsNullOrEmpty(discVal)) _loadedDisc = discVal;
+
+                if (!string.IsNullOrWhiteSpace(tag.FirstGenre)) _loadedGenre = tag.FirstGenre.Trim();
+                if (!string.IsNullOrWhiteSpace(tag.FirstComposer)) _loadedComposer = tag.FirstComposer.Trim();
+
+                string fileAlbumArtist = Helpers.ArtistHelper.GetAlbumArtistsFromFile(tfile);
+                if (!string.IsNullOrWhiteSpace(fileAlbumArtist)) _loadedAlbumArtist = fileAlbumArtist;
+
+                string relType = Helpers.ReleaseTypeHelper.GetReleaseTypeFromTag(tfile);
+                if (!string.IsNullOrEmpty(relType)) _loadedReleaseType = relType;
+
+                if (string.IsNullOrEmpty(_loadedLyrics))
+                {
+                    if (!string.IsNullOrWhiteSpace(tag.Lyrics))
+                    {
+                        _loadedLyrics = tag.Lyrics;
+                    }
+                    else
+                    {
+                        string extLrc = Path.ChangeExtension(track.FilePath, ".lrc");
+                        if (File.Exists(extLrc))
+                        {
+                            string t = File.ReadAllText(extLrc);
+                            if (!string.IsNullOrWhiteSpace(t)) _loadedLyrics = t;
+                        }
+                        else
+                        {
+                            string cacheLrc = LrcService.GetTrackLrcCachePath(track);
+                            if (File.Exists(cacheLrc))
+                            {
+                                string t = File.ReadAllText(cacheLrc);
+                                if (!string.IsNullOrWhiteSpace(t)) _loadedLyrics = t;
+                            }
+                        }
+                    }
+                }
+                _isSelectedTrackTagsLoaded = true;
+            }
+            catch { }
+        }
+
         private void StartEditMode_Click(object sender, RoutedEventArgs e)
         {
             if (_selectedTrack == null) return;
             _isAlbumMode = false;
+            EnsureTrackTagsLoadedSynchronouslyForEdit(_selectedTrack);
             SyncLeftPanelVisibility(isEditingTrack: true);
 
-            EditTitleBox.Text = _selectedTrack.Title;
-            EditArtistBox.Text = _selectedTrack.Artist;
-            EditAlbumBox.Text = _selectedTrack.Album;
-            EditYearBox.Text = DisplayYearText.Text != "-" ? DisplayYearText.Text : string.Empty;
-            EditTrackBox.Text = DisplayTrackNumberText.Text != "-" ? DisplayTrackNumberText.Text : string.Empty;
-            EditGenreBox.Text = DisplayGenreText.Text != "-" ? DisplayGenreText.Text : string.Empty;
-            EditDiscBox.Text = DisplayDiscText.Text != "-" ? DisplayDiscText.Text : string.Empty;
-            EditBpmBox.Text = _selectedTrack.Bpm > 0 ? $"{_selectedTrack.Bpm:0}" : string.Empty;
-            EditCamelotBox.Text = !string.IsNullOrEmpty(_selectedTrack.CamelotKey) ? _selectedTrack.CamelotKey : string.Empty;
-            EditAlbumArtistBox.Text = DisplayAlbumArtistText.Text != "-" ? DisplayAlbumArtistText.Text : string.Empty;
-            EditComposerBox.Text = DisplayComposerText.Text != "-" ? DisplayComposerText.Text : string.Empty;
+            EditTitleBox.Text = _selectedTrack.Title ?? string.Empty;
+            EditArtistBox.Text = (_selectedTrack.Artist is null or "Unknown Artist" or "Desconocido") ? string.Empty : _selectedTrack.Artist;
+            EditAlbumBox.Text = (_selectedTrack.Album is null or "Unknown Album" or "Desconocido") ? string.Empty : _selectedTrack.Album;
+            EditYearBox.Text = _loadedYear;
+            EditTrackBox.Text = _loadedTrackNum;
+            EditGenreBox.Text = _loadedGenre;
+            EditDiscBox.Text = _loadedDisc;
+            EditBpmBox.Text = _selectedTrack.Bpm > 0 ? $"{_selectedTrack.Bpm:0}" : (_loadedBpm > 0 ? $"{_loadedBpm:0}" : string.Empty);
+            string camelotVal = !string.IsNullOrEmpty(_selectedTrack.CamelotKey) ? _selectedTrack.CamelotKey : _loadedCamelot;
+            EditCamelotBox.Text = camelotVal;
+            EditAlbumArtistBox.Text = _loadedAlbumArtist;
+            EditComposerBox.Text = _loadedComposer;
             EditLyricsBox.Text = _loadedLyrics ?? string.Empty;
 
-            string curRel = _selectedTrack.ReleaseTypeFormatted;
+            string curRel = !string.IsNullOrEmpty(_loadedReleaseType) ? _loadedReleaseType : _selectedTrack.ReleaseTypeFormatted;
+            EditReleaseTypeBox.SelectedItem = null;
             foreach (ComboBoxItem item in EditReleaseTypeBox.Items)
             {
                 if (string.Equals(item.Content?.ToString(), curRel, StringComparison.OrdinalIgnoreCase))
@@ -668,20 +896,6 @@ namespace KakiEQ_WinUI.Views
             {
                 EditReleaseTypeBox.SelectedIndex = 0;
             }
-
-            if (string.IsNullOrEmpty(EditDiscBox.Text))
-            {
-                try
-                {
-                    if (File.Exists(_selectedTrack.FilePath))
-                    {
-                        using var tfile = TagLib.File.Create(_selectedTrack.FilePath);
-                        string discVal = Helpers.DiscMetadataHelper.GetDiscFromTag(tfile);
-                        if (!string.IsNullOrEmpty(discVal)) EditDiscBox.Text = discVal;
-                    }
-                }
-                catch { }
-            }
         }
 
         private void CancelEdit_Click(object sender, RoutedEventArgs e)
@@ -692,7 +906,16 @@ namespace KakiEQ_WinUI.Views
 
         private void CancelEdit()
         {
+            bool hadPendingCover = !string.IsNullOrEmpty(_pendingNewCoverPath);
             _pendingNewCoverPath = null;
+            EditLyricsBox.Text = string.Empty;
+            if (hadPendingCover && !_isAlbumMode && _selectedTrack != null)
+            {
+                string? coverPath = _selectedTrack.CoverImagePath;
+                CoverImageDisplay.Source = !string.IsNullOrEmpty(coverPath) && File.Exists(coverPath)
+                    ? Helpers.ImageHelper.LoadBitmapSync(coverPath)
+                    : null;
+            }
             SyncLeftPanelVisibility(isEditingTrack: false, isEditingAlbum: false);
         }
 
@@ -735,21 +958,36 @@ namespace KakiEQ_WinUI.Views
                 string parsedReleaseType = (EditReleaseTypeBox.SelectedItem as ComboBoxItem)?.Content?.ToString()
                                         ?? Helpers.ReleaseTypeHelper.TypeAlbum;
 
-                string editAlbumTitle = EditAlbumBox.Text.Trim();
+                string rawArtistInput = EditArtistBox.Text.Trim();
+                var splitPerformers = string.IsNullOrWhiteSpace(rawArtistInput)
+                    ? new List<string>()
+                    : Helpers.ArtistHelper.SplitArtists(rawArtistInput)
+                        .Where(a => !a.Equals("Unknown Artist", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                string normalizedTagPerformers = string.Join("; ", splitPerformers);
+                string dbPerformers = splitPerformers.Count > 0 ? normalizedTagPerformers : "Unknown Artist";
+
+                string rawAlbumInput = EditAlbumBox.Text.Trim();
+                string normalizedTagAlbum = rawAlbumInput.Equals("Unknown Album", StringComparison.OrdinalIgnoreCase)
+                    ? string.Empty
+                    : rawAlbumInput;
+                string dbAlbumTitle = string.IsNullOrEmpty(normalizedTagAlbum) ? "Unknown Album" : normalizedTagAlbum;
+
                 string normAlbumArtist = string.Empty;
-                var splitAlbumArtists = Helpers.ArtistHelper.SplitArtists(EditAlbumArtistBox.Text.Trim());
-                if (!string.IsNullOrWhiteSpace(EditAlbumArtistBox.Text))
+                var splitAlbumArtists = string.IsNullOrWhiteSpace(EditAlbumArtistBox.Text)
+                    ? new List<string>()
+                    : Helpers.ArtistHelper.SplitArtists(EditAlbumArtistBox.Text.Trim())
+                        .Where(a => !a.Equals("Unknown Artist", StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                if (splitAlbumArtists.Count > 0)
                 {
                     normAlbumArtist = string.Join("; ", splitAlbumArtists);
                 }
 
-                var splitPerformers = Helpers.ArtistHelper.SplitArtists(EditArtistBox.Text.Trim());
-                string normalizedPerformers = string.Join("; ", splitPerformers);
-
                 bool albumOrArtistChanged =
-                    !string.Equals(_selectedTrack.Album?.Trim() ?? string.Empty, editAlbumTitle, StringComparison.Ordinal) ||
+                    !string.Equals(_selectedTrack.Album?.Trim() ?? string.Empty, dbAlbumTitle, StringComparison.Ordinal) ||
                     !string.Equals(_selectedTrack.AlbumArtist?.Trim() ?? string.Empty, normAlbumArtist, StringComparison.Ordinal) ||
-                    !string.Equals(_selectedTrack.Artist?.Trim() ?? string.Empty, normalizedPerformers, StringComparison.Ordinal);
+                    !string.Equals(_selectedTrack.Artist?.Trim() ?? string.Empty, dbPerformers, StringComparison.Ordinal);
 
                 string editTitle = EditTitleBox.Text.Trim();
                 string editYearText = EditYearBox.Text.Trim();
@@ -759,16 +997,57 @@ namespace KakiEQ_WinUI.Views
                 string editCamelotText = EditCamelotBox.Text.Trim();
                 string editGenreText = EditGenreBox.Text.Trim();
                 string editComposerText = EditComposerBox.Text.Trim();
-                string editLyricsText = EditLyricsBox.Text;
+                string trimmedLyrics = (EditLyricsBox.Text ?? string.Empty).Trim();
                 string? pendingCover = _pendingNewCoverPath;
+                string? oldCoverPath = _selectedTrack.CoverImagePath;
+                double existingBpm = _selectedTrack.Bpm;
+                string existingCamelot = _selectedTrack.CamelotKey;
                 var trackRef = _selectedTrack;
+
+                uint parsedYear = 0;
+                bool hasValidYear = !string.IsNullOrEmpty(editYearText) && uint.TryParse(editYearText, out parsedYear);
+
+                uint parsedTrackNum = 0;
+                bool hasValidTrack = false;
+                if (!string.IsNullOrEmpty(editTrackText))
+                {
+                    string numPart = editTrackText.Split('/')[0].Trim();
+                    hasValidTrack = uint.TryParse(numPart, out parsedTrackNum);
+                }
+
+                double finalBpm = existingBpm;
+                if (string.IsNullOrEmpty(editBpmText))
+                {
+                    finalBpm = 0;
+                }
+                else if (double.TryParse(editBpmText.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out double userBpm) && userBpm > 0)
+                {
+                    finalBpm = Math.Round(userBpm);
+                }
+
+                string finalCamelot = string.IsNullOrEmpty(editCamelotText)
+                    ? string.Empty
+                    : Helpers.HarmonicAnalysisHelper.MapKeyToCamelot(editCamelotText);
+                if (!string.IsNullOrEmpty(editCamelotText) && string.IsNullOrEmpty(finalCamelot))
+                {
+                    finalCamelot = existingCamelot;
+                }
 
                 StopLrcPlayback();
 
-                await ExecuteWithPlaybackFileUnlockedAsync(new[] { filePath }, () =>
+                var (savedCoverPath, newFileSize, newWriteTicks) = await ExecuteWithPlaybackFileUnlockedAsync(new[] { filePath }, () =>
                 {
+                    string? updatedCoverOut = null;
                     using var tfile = TagLib.File.Create(filePath);
                     bool isFlac = filePath.EndsWith(".flac", StringComparison.OrdinalIgnoreCase) || tfile is TagLib.Flac.File;
+
+                    byte[]? preservedFlacPicBytes = null;
+                    string preservedFlacPicMime = "image/jpeg";
+                    if (isFlac && string.IsNullOrEmpty(pendingCover) && tfile.Tag.Pictures.Length > 0)
+                    {
+                        preservedFlacPicBytes = tfile.Tag.Pictures[0].Data.Data;
+                        preservedFlacPicMime = tfile.Tag.Pictures[0].MimeType ?? "image/jpeg";
+                    }
 
                     if (isFlac)
                     {
@@ -777,8 +1056,8 @@ namespace KakiEQ_WinUI.Views
 
                         if (tfile.GetTag(TagLib.TagTypes.Xiph, true) is TagLib.Ogg.XiphComment xiph)
                         {
-                            xiph.SetField("ALBUM", editAlbumTitle);
-                            if (!string.IsNullOrWhiteSpace(normAlbumArtist))
+                            xiph.SetField("ALBUM", normalizedTagAlbum);
+                            if (splitAlbumArtists.Count > 0)
                             {
                                 xiph.SetField("ALBUMARTIST", normAlbumArtist);
                                 xiph.SetField("ALBUM ARTIST", normAlbumArtist);
@@ -789,52 +1068,42 @@ namespace KakiEQ_WinUI.Views
                                 xiph.RemoveField("ALBUM ARTIST");
                             }
                         }
+
+                        if (tfile.Tag.Pictures.Length == 0 && preservedFlacPicBytes != null && preservedFlacPicBytes.Length > 0)
+                        {
+                            tfile.Tag.Pictures = new TagLib.IPicture[]
+                            {
+                                new TagLib.Picture(new TagLib.ByteVector(preservedFlacPicBytes)) { MimeType = preservedFlacPicMime }
+                            };
+                        }
                     }
 
-                    tfile.Tag.Title = editTitle;
-                    tfile.Tag.Performers = splitPerformers.ToArray();
-                    tfile.Tag.Album = editAlbumTitle;
-
-                    if (uint.TryParse(editYearText, out uint year))
-                        tfile.Tag.Year = year;
-
-                    if (uint.TryParse(editTrackText, out uint trk))
-                        tfile.Tag.Track = trk;
-
-                    Helpers.DiscMetadataHelper.SetDiscInTag(tfile, editDiscText);
+                    // Ensure ID3v2 container is initialized first for RIFF/WAV before writing Disc/AlbumArtists
                     Helpers.ReleaseTypeHelper.SetReleaseTypeInTag(tfile, parsedReleaseType);
 
-                    double parsedBpm = trackRef.Bpm;
-                    if (double.TryParse(editBpmText, out double userBpm) && userBpm > 0)
-                        parsedBpm = Math.Round(userBpm);
+                    tfile.Tag.Title = editTitle;
+                    tfile.Tag.Performers = splitPerformers.Count > 0 ? splitPerformers.ToArray() : Array.Empty<string>();
+                    tfile.Tag.Album = normalizedTagAlbum;
+                    tfile.Tag.AlbumArtists = splitAlbumArtists.Count > 0 ? splitAlbumArtists.ToArray() : Array.Empty<string>();
 
-                    string parsedCamelot = Helpers.HarmonicAnalysisHelper.MapKeyToCamelot(editCamelotText);
-                    if (string.IsNullOrEmpty(parsedCamelot))
-                        parsedCamelot = trackRef.CamelotKey;
+                    if (string.IsNullOrEmpty(editYearText))
+                        tfile.Tag.Year = 0;
+                    else if (hasValidYear)
+                        tfile.Tag.Year = parsedYear;
 
-                    Helpers.HarmonicAnalysisHelper.WriteHarmonicMetadataToTag(tfile, parsedBpm, parsedCamelot);
+                    if (string.IsNullOrEmpty(editTrackText))
+                        tfile.Tag.Track = 0;
+                    else if (hasValidTrack)
+                        tfile.Tag.Track = parsedTrackNum;
 
-                    if (!string.IsNullOrWhiteSpace(editGenreText))
-                        tfile.Tag.Genres = new[] { editGenreText };
+                    Helpers.DiscMetadataHelper.SetDiscInTag(tfile, editDiscText);
+                    Helpers.HarmonicAnalysisHelper.WriteHarmonicMetadataToTag(tfile, finalBpm, finalCamelot);
 
-                    if (!string.IsNullOrWhiteSpace(normAlbumArtist))
-                    {
-                        tfile.Tag.AlbumArtists = splitAlbumArtists.ToArray();
-                    }
-                    else
-                    {
-                        tfile.Tag.AlbumArtists = Array.Empty<string>();
-                    }
+                    tfile.Tag.Genres = !string.IsNullOrEmpty(editGenreText) ? new[] { editGenreText } : Array.Empty<string>();
+                    tfile.Tag.Composers = !string.IsNullOrEmpty(editComposerText) ? new[] { editComposerText } : Array.Empty<string>();
+                    tfile.Tag.Lyrics = trimmedLyrics;
 
-                    if (!string.IsNullOrWhiteSpace(editComposerText))
-                        tfile.Tag.Composers = new[] { editComposerText };
-
-                    if (!string.IsNullOrWhiteSpace(editLyricsText))
-                    {
-                        tfile.Tag.Lyrics = editLyricsText.Trim();
-                    }
-
-                    string effectiveCoverArtist = !string.IsNullOrWhiteSpace(normAlbumArtist) ? normAlbumArtist : normalizedPerformers;
+                    string effectiveCoverArtist = !string.IsNullOrWhiteSpace(normAlbumArtist) ? normAlbumArtist : dbPerformers;
 
                     // Embed new picture if picked
                     if (!string.IsNullOrEmpty(pendingCover) && File.Exists(pendingCover))
@@ -842,26 +1111,26 @@ namespace KakiEQ_WinUI.Views
                         var pic = new TagLib.Picture(pendingCover);
                         tfile.Tag.Pictures = new TagLib.IPicture[] { pic };
 
-                        // Also save cached cover file for UI with unique timestamped case-sensitive hash
-                        string cachedPath = BuildTimestampedCoverCachePath(effectiveCoverArtist, editAlbumTitle, pendingCover);
+                        string cachedPath = BuildTimestampedCoverCachePath(effectiveCoverArtist, dbAlbumTitle, pendingCover);
                         try
                         {
                             File.Copy(pendingCover, cachedPath, true);
-                            trackRef.CoverImagePath = cachedPath;
+                            updatedCoverOut = cachedPath;
+                            SyncDeterministicCoverCache(effectiveCoverArtist, dbAlbumTitle, File.ReadAllBytes(pendingCover));
                         }
                         catch { }
                     }
                     else if (albumOrArtistChanged && tfile.Tag.Pictures.Length > 0)
                     {
-                        // Re-key cached cover independently so splitting/renaming does not collide with another album
-                        string cachedPath = BuildTimestampedCoverCachePath(effectiveCoverArtist, editAlbumTitle, ".jpg");
+                        string cachedPath = BuildTimestampedCoverCachePath(effectiveCoverArtist, dbAlbumTitle, ".jpg");
                         try
                         {
                             var picBytes = Helpers.ImageHelper.EnsureDisplayableBytes(tfile.Tag.Pictures[0].Data.Data);
                             if (picBytes != null && picBytes.Length > 0)
                             {
                                 File.WriteAllBytes(cachedPath, picBytes);
-                                trackRef.CoverImagePath = cachedPath;
+                                updatedCoverOut = cachedPath;
+                                SyncDeterministicCoverCache(effectiveCoverArtist, dbAlbumTitle, picBytes);
                             }
                         }
                         catch { }
@@ -873,65 +1142,92 @@ namespace KakiEQ_WinUI.Views
                     }
 
                     tfile.Save();
-                    return true;
+
+                    long fs = 0;
+                    long wt = 0;
+                    try
+                    {
+                        var fi = new FileInfo(filePath);
+                        if (fi.Exists)
+                        {
+                            fs = fi.Length;
+                            wt = fi.LastWriteTimeUtc.Ticks;
+                        }
+                    }
+                    catch { }
+
+                    return (updatedCoverOut, fs, wt);
                 });
 
-                // Save lyrics to local cache and .lrc if provided
-                if (!string.IsNullOrWhiteSpace(EditLyricsBox.Text))
-                {
-                    await LrcService.SaveLrcForTrackAsync(_selectedTrack, EditLyricsBox.Text.Trim());
-                    _loadedLyrics = EditLyricsBox.Text.Trim();
-                }
+                // Update in-memory track object strictly on UI thread AFTER save succeeds
+                if (!string.IsNullOrEmpty(oldCoverPath)) Helpers.ImageHelper.InvalidateCache(oldCoverPath);
 
-                // Update in-memory track object
-                _selectedTrack.Title = EditTitleBox.Text.Trim();
-                _selectedTrack.Artist = normalizedPerformers;
+                _selectedTrack.Title = string.IsNullOrEmpty(editTitle) ? Path.GetFileNameWithoutExtension(filePath) : editTitle;
+                _selectedTrack.Artist = dbPerformers;
                 _selectedTrack.AlbumArtist = normAlbumArtist;
-                _selectedTrack.Album = editAlbumTitle;
+                _selectedTrack.Album = dbAlbumTitle;
                 _selectedTrack.ReleaseType = parsedReleaseType;
-                if (int.TryParse(EditTrackBox.Text.Trim(), out int trkNum)) _selectedTrack.TrackNumber = trkNum;
-                _selectedTrack.Disc = Helpers.DiscMetadataHelper.NormalizeSavedDiscValue(EditDiscBox.Text);
-                if (int.TryParse(EditYearBox.Text.Trim(), out int yrNum)) _selectedTrack.Year = yrNum;
-                _selectedTrack.Genre = EditGenreBox.Text.Trim();
-                if (double.TryParse(EditBpmBox.Text.Trim(), out double finalBpm) && finalBpm > 0)
-                    _selectedTrack.Bpm = Math.Round(finalBpm);
-                string mappedCamelot = Helpers.HarmonicAnalysisHelper.MapKeyToCamelot(EditCamelotBox.Text.Trim());
-                if (!string.IsNullOrEmpty(mappedCamelot))
-                    _selectedTrack.CamelotKey = mappedCamelot;
+                if (string.IsNullOrEmpty(editTrackText)) _selectedTrack.TrackNumber = 0;
+                else if (hasValidTrack) _selectedTrack.TrackNumber = (int)parsedTrackNum;
+                _selectedTrack.Disc = Helpers.DiscMetadataHelper.NormalizeSavedDiscValue(editDiscText);
+                if (string.IsNullOrEmpty(editYearText)) _selectedTrack.Year = 0;
+                else if (hasValidYear) _selectedTrack.Year = (int)parsedYear;
+                _selectedTrack.Genre = editGenreText;
+                _selectedTrack.Bpm = finalBpm;
+                _selectedTrack.CamelotKey = finalCamelot;
                 _selectedTrack.HasUnembeddedMetadata = false;
-                try
+                if (!string.IsNullOrEmpty(savedCoverPath))
                 {
-                    var fi = new FileInfo(filePath);
-                    if (fi.Exists)
-                    {
-                        _selectedTrack.FileSize = fi.Length;
-                        _selectedTrack.LastWriteTimeUtcTicks = fi.LastWriteTimeUtc.Ticks;
-                    }
+                    Helpers.ImageHelper.InvalidateCache(savedCoverPath);
+                    _selectedTrack.CoverImagePath = savedCoverPath;
                 }
-                catch { }
+                if (newFileSize > 0) _selectedTrack.FileSize = newFileSize;
+                if (newWriteTicks > 0) _selectedTrack.LastWriteTimeUtcTicks = newWriteTicks;
+
+                // Update LRC cache AFTER Title & Artist are updated, without re-opening the locked audio file
+                bool lyricsChanged = !string.Equals(_loadedLyrics?.Trim() ?? string.Empty, trimmedLyrics, StringComparison.Ordinal);
+                if (!string.IsNullOrEmpty(trimmedLyrics))
+                {
+                    await LrcService.SaveLrcForTrackAsync(_selectedTrack, trimmedLyrics, embedIntoFile: false);
+                    _loadedLyrics = trimmedLyrics;
+                }
+                else
+                {
+                    await LrcService.DeleteLrcForTrackAsync(_selectedTrack, clearEmbeddedTag: false);
+                    _loadedLyrics = null;
+                }
 
                 // Save to database & broadcast real-time update to all app views
                 var vm = MainViewModel.Instance;
                 if (vm != null)
                 {
-                    await vm.DbService.InsertTracksAsync(_allTracks);
-                    vm.NotifyTrackMetadataChanged(_selectedTrack, lyricsUpdated: !string.IsNullOrWhiteSpace(EditLyricsBox.Text));
+                    var librarySet = new HashSet<string>(
+                        vm.LibraryVm.AllTracks.Select(t => t.FilePath),
+                        StringComparer.OrdinalIgnoreCase);
+                    if (librarySet.Contains(filePath))
+                    {
+                        var tracksToPersist = _allTracks.Where(t => librarySet.Contains(t.FilePath)).ToList();
+                        await vm.DbService.InsertTracksAsync(tracksToPersist);
+                    }
+                    vm.NotifyTrackMetadataChanged(_selectedTrack, lyricsUpdated: lyricsChanged || !string.IsNullOrEmpty(trimmedLyrics));
                 }
 
                 BuildAlbumItemsList();
                 if (_isAlbumMode)
                 {
-                    FilterAndDisplayAlbums();
+                    FilterAndDisplayAlbums(forceListRefresh: true);
                     if (_selectedAlbum != null)
                     {
+                        AlbumsListView.SelectedItem = _selectedAlbum;
                         LoadAlbumDetails(_selectedAlbum);
                     }
                 }
                 else
                 {
                     CancelEdit();
+                    FilterAndDisplayTracks(forceListRefresh: true);
+                    TracksListView.SelectedItem = _selectedTrack;
                     LoadTrackDetails(_selectedTrack);
-                    FilterAndDisplayTracks();
                 }
                 _ = RefreshLibraryMissingMetadataStateAsync();
 
@@ -996,10 +1292,15 @@ namespace KakiEQ_WinUI.Views
             _isAlbumMode = true;
             SyncLeftPanelVisibility(isEditingAlbum: true);
 
-            EditAlbumGroupTitleBox.Text = _selectedAlbum.Title;
-            EditAlbumGroupArtistBox.Text = _selectedAlbum.Artist;
+            EditAlbumGroupTitleBox.Text = (_selectedAlbum.Title is null or "Unknown Album" or "Desconocido")
+                ? string.Empty
+                : _selectedAlbum.Title;
+            EditAlbumGroupArtistBox.Text = (_selectedAlbum.Artist is null or "Unknown Artist" or "Desconocido")
+                ? string.Empty
+                : _selectedAlbum.Artist;
 
             string curType = _selectedAlbum.ReleaseType;
+            EditAlbumGroupTypeBox.SelectedItem = null;
             foreach (ComboBoxItem item in EditAlbumGroupTypeBox.Items)
             {
                 if (string.Equals(item.Content?.ToString(), curType, StringComparison.OrdinalIgnoreCase))
@@ -1028,7 +1329,7 @@ namespace KakiEQ_WinUI.Views
                 string? coverPath = _selectedAlbum.CoverImagePath;
                 if (!string.IsNullOrEmpty(coverPath) && File.Exists(coverPath))
                 {
-                    try { CoverImageDisplay.Source = new BitmapImage(new Uri(coverPath)); } catch { }
+                    CoverImageDisplay.Source = Helpers.ImageHelper.LoadBitmapSync(coverPath);
                 }
                 else
                 {
@@ -1042,7 +1343,7 @@ namespace KakiEQ_WinUI.Views
             if (_selectedAlbum == null || _selectedAlbum.Tracks.Count == 0) return;
 
             string newTitle = EditAlbumGroupTitleBox.Text.Trim();
-            string newArtist = EditAlbumGroupArtistBox.Text.Trim();
+            string rawArtist = EditAlbumGroupArtistBox.Text.Trim();
             string newType = (EditAlbumGroupTypeBox.SelectedItem as ComboBoxItem)?.Content?.ToString()
                           ?? Helpers.ReleaseTypeHelper.TypeAlbum;
 
@@ -1055,25 +1356,39 @@ namespace KakiEQ_WinUI.Views
             var tracksToUpdate = _selectedAlbum.Tracks.ToList();
             string? pendingCover = _pendingNewAlbumCoverPath;
 
-            var splitArtists = string.IsNullOrWhiteSpace(newArtist)
+            var splitArtists = string.IsNullOrWhiteSpace(rawArtist)
                 ? new List<string>()
-                : Helpers.ArtistHelper.SplitArtists(newArtist);
+                : Helpers.ArtistHelper.SplitArtists(rawArtist)
+                    .Where(a => !a.Equals("Unknown Artist", StringComparison.OrdinalIgnoreCase) && !a.Equals("Desconocido", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
             string normalizedArtist = splitArtists.Count > 0 ? string.Join("; ", splitArtists) : string.Empty;
+            string? oldAlbumCover = _selectedAlbum.CoverImagePath;
 
             try
             {
                 string? cachedNewCoverPath = null;
+                byte[]? pendingCoverBytes = null;
                 if (!string.IsNullOrEmpty(pendingCover) && File.Exists(pendingCover))
                 {
                     string effectiveArtist = !string.IsNullOrWhiteSpace(normalizedArtist) ? normalizedArtist : _selectedAlbum.Artist;
                     cachedNewCoverPath = BuildTimestampedCoverCachePath(effectiveArtist, newTitle, pendingCover);
                     File.Copy(pendingCover, cachedNewCoverPath, true);
+                    pendingCoverBytes = Helpers.ImageHelper.EnsureDisplayableBytes(File.ReadAllBytes(pendingCover));
+                    if (pendingCoverBytes != null && pendingCoverBytes.Length > 0)
+                    {
+                        SyncDeterministicCoverCache(effectiveArtist, newTitle, pendingCoverBytes);
+                    }
                 }
 
                 StopLrcPlayback();
 
-                await ExecuteWithPlaybackFileUnlockedAsync(tracksToUpdate.Select(t => t.FilePath), () =>
+                var saveResult = await ExecuteWithPlaybackFileUnlockedAsync(tracksToUpdate.Select(t => t.FilePath), () =>
                 {
+                    var fileStats = new Dictionary<Track, (long FileSize, long WriteTicks)>();
+                    int okCount = 0;
+                    int errCount = 0;
+                    string? firstErr = null;
+
                     foreach (var track in tracksToUpdate)
                     {
                         if (!File.Exists(track.FilePath)) continue;
@@ -1083,6 +1398,14 @@ namespace KakiEQ_WinUI.Views
                             using var tfile = TagLib.File.Create(track.FilePath);
                             bool isFlac = track.FilePath.EndsWith(".flac", StringComparison.OrdinalIgnoreCase) || tfile is TagLib.Flac.File;
 
+                            byte[]? preservedFlacPicBytes = null;
+                            string preservedFlacPicMime = "image/jpeg";
+                            if (isFlac && string.IsNullOrEmpty(pendingCover) && tfile.Tag.Pictures.Length > 0)
+                            {
+                                preservedFlacPicBytes = tfile.Tag.Pictures[0].Data.Data;
+                                preservedFlacPicMime = tfile.Tag.Pictures[0].MimeType ?? "image/jpeg";
+                            }
+
                             if (isFlac)
                             {
                                 // Remove any invalid ID3 headers so Windows Explorer reads the fLaC stream correctly
@@ -1091,22 +1414,32 @@ namespace KakiEQ_WinUI.Views
                                 if (tfile.GetTag(TagLib.TagTypes.Xiph, true) is TagLib.Ogg.XiphComment xiph)
                                 {
                                     xiph.SetField("ALBUM", newTitle);
-                                    if (!string.IsNullOrWhiteSpace(normalizedArtist))
+                                    if (splitArtists.Count > 0)
                                     {
                                         xiph.SetField("ALBUMARTIST", normalizedArtist);
                                         xiph.SetField("ALBUM ARTIST", normalizedArtist);
                                     }
+                                    else
+                                    {
+                                        xiph.RemoveField("ALBUMARTIST");
+                                        xiph.RemoveField("ALBUM ARTIST");
+                                    }
+                                }
+
+                                if (tfile.Tag.Pictures.Length == 0 && preservedFlacPicBytes != null && preservedFlacPicBytes.Length > 0)
+                                {
+                                    tfile.Tag.Pictures = new TagLib.IPicture[]
+                                    {
+                                        new TagLib.Picture(new TagLib.ByteVector(preservedFlacPicBytes)) { MimeType = preservedFlacPicMime }
+                                    };
                                 }
                             }
 
-                            tfile.Tag.Album = newTitle;
-
-                            if (!string.IsNullOrWhiteSpace(normalizedArtist))
-                            {
-                                tfile.Tag.AlbumArtists = splitArtists.ToArray();
-                            }
-
+                            // Ensure ID3v2 exists for RIFF/WAV before writing AlbumArtists
                             Helpers.ReleaseTypeHelper.SetReleaseTypeInTag(tfile, newType);
+
+                            tfile.Tag.Album = newTitle;
+                            tfile.Tag.AlbumArtists = splitArtists.Count > 0 ? splitArtists.ToArray() : Array.Empty<string>();
 
                             if (!string.IsNullOrEmpty(pendingCover) && File.Exists(pendingCover))
                             {
@@ -1120,28 +1453,43 @@ namespace KakiEQ_WinUI.Views
                             }
 
                             tfile.Save();
+                            okCount++;
+
+                            var fi = new FileInfo(track.FilePath);
+                            if (fi.Exists)
+                            {
+                                fileStats[track] = (fi.Length, fi.LastWriteTimeUtc.Ticks);
+                            }
                         }
                         catch (Exception ex)
                         {
+                            errCount++;
+                            firstErr ??= ex.Message;
                             Debug.WriteLine($"Error updating track {track.FilePath}: {ex.Message}");
                         }
-
-                        // Update in-memory track
-                        track.Album = newTitle;
-                        if (!string.IsNullOrWhiteSpace(normalizedArtist))
-                        {
-                            track.AlbumArtist = normalizedArtist;
-                        }
-                        track.ReleaseType = newType;
-                        if (cachedNewCoverPath != null)
-                        {
-                            track.CoverImagePath = cachedNewCoverPath;
-                        }
                     }
-                    return true;
+                    return (fileStats, okCount, errCount, firstErr);
                 });
 
-                // Update selected album object
+                // Apply in-memory updates strictly on UI thread
+                if (!string.IsNullOrEmpty(oldAlbumCover)) Helpers.ImageHelper.InvalidateCache(oldAlbumCover);
+                if (!string.IsNullOrEmpty(cachedNewCoverPath)) Helpers.ImageHelper.InvalidateCache(cachedNewCoverPath);
+
+                var updatedTracks = new List<Track>();
+                foreach (var kvp in saveResult.fileStats)
+                {
+                    var track = kvp.Key;
+                    track.Album = newTitle;
+                    track.AlbumArtist = normalizedArtist;
+                    track.ReleaseType = newType;
+                    if (cachedNewCoverPath != null) track.CoverImagePath = cachedNewCoverPath;
+                    if (kvp.Value.FileSize > 0) track.FileSize = kvp.Value.FileSize;
+                    if (kvp.Value.WriteTicks > 0) track.LastWriteTimeUtcTicks = kvp.Value.WriteTicks;
+                    track.HasUnembeddedMetadata = false;
+                    updatedTracks.Add(track);
+                }
+
+                // Update selected album object cleanly
                 _selectedAlbum.Title = newTitle;
                 if (!string.IsNullOrWhiteSpace(normalizedArtist)) _selectedAlbum.Artist = normalizedArtist;
                 _selectedAlbum.ReleaseType = newType;
@@ -1152,11 +1500,14 @@ namespace KakiEQ_WinUI.Views
                 if (vm != null)
                 {
                     await vm.DbService.InsertTracksAsync(_allTracks);
-                    vm.NotifyTracksMetadataChanged(tracksToUpdate);
+                    if (updatedTracks.Count > 0)
+                    {
+                        vm.NotifyTracksMetadataChanged(updatedTracks);
+                    }
                 }
 
                 BuildAlbumItemsList();
-                FilterAndDisplayAlbums();
+                FilterAndDisplayAlbums(forceListRefresh: true);
                 if (_selectedAlbum != null && AlbumsListView.Items.Contains(_selectedAlbum))
                 {
                     AlbumsListView.SelectedItem = _selectedAlbum;
@@ -1167,8 +1518,16 @@ namespace KakiEQ_WinUI.Views
                     LoadAlbumDetails(_selectedAlbum);
                 }
 
-                ShowInfoDialog("¡Álbum Actualizado!",
-                    $"Se han guardado e incrustado exitosamente los cambios (carátula, nombre, artista y tipo '{newType}') en las {tracksToUpdate.Count} canciones del álbum.");
+                if (saveResult.errCount > 0)
+                {
+                    ShowInfoDialog("Álbum actualizado parcialmente",
+                        $"Se actualizaron {saveResult.okCount} pista(s) y fallaron {saveResult.errCount} pista(s) ({saveResult.firstErr}).");
+                }
+                else
+                {
+                    ShowInfoDialog("¡Álbum Actualizado!",
+                        $"Se han guardado e incrustado exitosamente los cambios (carátula, nombre, artista y tipo '{newType}') en las {saveResult.okCount} canciones del álbum.");
+                }
             }
             catch (Exception ex)
             {
@@ -1186,6 +1545,25 @@ namespace KakiEQ_WinUI.Views
             string ext = Path.GetExtension(sourceFilePath);
             if (string.IsNullOrEmpty(ext)) ext = ".jpg";
             return Path.Combine(cacheFolder, $"{hashFileName}{ext}");
+        }
+
+        private static void SyncDeterministicCoverCache(string artistName, string albumTitle, byte[] rawBytes)
+        {
+            try
+            {
+                byte[] dispBytes = Helpers.ImageHelper.EnsureDisplayableBytes(rawBytes);
+                if (dispBytes == null || dispBytes.Length == 0) return;
+
+                var cacheFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KakiEQ", "Covers");
+                Directory.CreateDirectory(cacheFolder);
+                string safeKey = $"{(artistName ?? string.Empty).Trim()}_{(albumTitle ?? string.Empty).Trim()}";
+                using var md5 = System.Security.Cryptography.MD5.Create();
+                string hashFileName = Convert.ToHexString(md5.ComputeHash(System.Text.Encoding.UTF8.GetBytes(safeKey))).ToLowerInvariant();
+                string deterministicPath = Path.Combine(cacheFolder, $"{hashFileName}.jpg");
+                File.WriteAllBytes(deterministicPath, dispBytes);
+                Helpers.ImageHelper.InvalidateCache(deterministicPath);
+            }
+            catch { }
         }
 
         /// <summary>
@@ -1357,6 +1735,8 @@ namespace KakiEQ_WinUI.Views
             string? activePath = vm?.CurrentTrack?.FilePath;
             bool switchedToMemory = false;
 
+            Helpers.HarmonicAnalysisHelper.SetBackgroundAnalysisPaused(true);
+
             if (vm != null && !vm.IsKaraokeActive && !string.IsNullOrWhiteSpace(activePath) && File.Exists(activePath))
             {
                 bool matchesActive = targetPaths.Any(p => !string.IsNullOrWhiteSpace(p) && p.Equals(activePath, StringComparison.OrdinalIgnoreCase));
@@ -1377,13 +1757,19 @@ namespace KakiEQ_WinUI.Views
             }
             finally
             {
-                if (switchedToMemory && vm != null && !string.IsNullOrWhiteSpace(activePath) && File.Exists(activePath))
+                try
                 {
-                    try
+                    if (switchedToMemory && vm != null &&
+                        string.Equals(vm.CurrentTrack?.FilePath, activePath, StringComparison.OrdinalIgnoreCase) &&
+                        !string.IsNullOrWhiteSpace(activePath) && File.Exists(activePath))
                     {
                         await vm.AudioEngine.SwitchStreamPreservingPositionAsync(activePath);
                     }
-                    catch { }
+                }
+                catch { }
+                finally
+                {
+                    Helpers.HarmonicAnalysisHelper.SetBackgroundAnalysisPaused(false);
                 }
             }
         }
@@ -1811,19 +2197,63 @@ namespace KakiEQ_WinUI.Views
                 }
                 else
                 {
-                    // Create temporary track representation for this file
+                    // Read embedded tags for external file before displaying
+                    string extTitle = Path.GetFileNameWithoutExtension(file.Path);
+                    string extArtist = "Desconocido";
+                    string extAlbum = "Desconocido";
+                    string extAlbumArtist = string.Empty;
+                    string extGenre = string.Empty;
+                    int extYear = 0;
+                    int extTrack = 0;
+                    string extDisc = string.Empty;
+                    string extRelType = Helpers.ReleaseTypeHelper.TypeAlbum;
+                    double extBpm = 0;
+                    string extCamelot = string.Empty;
+
+                    await Task.Run(() =>
+                    {
+                        try
+                        {
+                            using var tf = TagLib.File.Create(file.Path);
+                            if (!string.IsNullOrWhiteSpace(tf.Tag.Title)) extTitle = tf.Tag.Title.Trim();
+                            string a = Helpers.ArtistHelper.GetArtistsFromTag(tf.Tag);
+                            if (!string.IsNullOrWhiteSpace(a) && !a.Equals("Unknown Artist", StringComparison.OrdinalIgnoreCase)) extArtist = a;
+                            if (!string.IsNullOrWhiteSpace(tf.Tag.Album)) extAlbum = tf.Tag.Album.Trim();
+                            extAlbumArtist = Helpers.ArtistHelper.GetAlbumArtistsFromFile(tf);
+                            if (!string.IsNullOrWhiteSpace(tf.Tag.FirstGenre)) extGenre = tf.Tag.FirstGenre.Trim();
+                            if (tf.Tag.Year > 0) extYear = (int)tf.Tag.Year;
+                            if (tf.Tag.Track > 0) extTrack = (int)tf.Tag.Track;
+                            extDisc = Helpers.DiscMetadataHelper.GetDiscFromTag(tf);
+                            string rt = Helpers.ReleaseTypeHelper.GetReleaseTypeFromTag(tf);
+                            if (!string.IsNullOrEmpty(rt)) extRelType = rt;
+                            var (b, k) = Helpers.HarmonicAnalysisHelper.ExtractHarmonicMetadataFromTag(tf);
+                            extBpm = b;
+                            extCamelot = k;
+                        }
+                        catch { }
+                    });
+
                     var newTrack = new Track
                     {
                         Id = _allTracks.Count + 1,
                         FilePath = file.Path,
-                        Title = Path.GetFileNameWithoutExtension(file.Path),
-                        Artist = "Desconocido",
-                        Album = "Desconocido",
+                        Title = extTitle,
+                        Artist = extArtist,
+                        AlbumArtist = extAlbumArtist,
+                        Album = extAlbum,
+                        Genre = extGenre,
+                        Year = extYear,
+                        TrackNumber = extTrack,
+                        Disc = extDisc,
+                        ReleaseType = extRelType,
+                        Bpm = extBpm,
+                        CamelotKey = extCamelot,
                         DisplayIndex = _allTracks.Count + 1
                     };
                     _allTracks.Insert(0, newTrack);
-                    FilterAndDisplayTracks();
+                    FilterAndDisplayTracks(forceListRefresh: true);
                     TracksListView.SelectedItem = newTrack;
+                    TracksListView.ScrollIntoView(newTrack);
                 }
             }
         }
@@ -1842,6 +2272,7 @@ namespace KakiEQ_WinUI.Views
 
         private async void ShowInfoDialog(string title, string content)
         {
+            ContentDialog? dialog = null;
             try
             {
                 if (this.Content?.XamlRoot == null) return;
@@ -1852,11 +2283,13 @@ namespace KakiEQ_WinUI.Views
                 }
                 catch { }
 
-                var dialog = new ContentDialog
+                var rootTheme = (this.Content as FrameworkElement)?.ActualTheme ?? ElementTheme.Dark;
+                dialog = new ContentDialog
                 {
                     Title = title,
                     Content = content,
                     CloseButtonText = "Entendido",
+                    RequestedTheme = rootTheme,
                     XamlRoot = this.Content.XamlRoot
                 };
                 _activeDialog = dialog;
@@ -1868,21 +2301,34 @@ namespace KakiEQ_WinUI.Views
             }
             finally
             {
-                _activeDialog = null;
+                if (ReferenceEquals(_activeDialog, dialog))
+                {
+                    _activeDialog = null;
+                }
             }
         }
 
         private async void OpenLrcEditor_Click(object sender, RoutedEventArgs e)
         {
             if (_selectedTrack == null) return;
+            var track = _selectedTrack;
 
-            LrcTrackInfoText.Text = $"{_selectedTrack.Title} • {_selectedTrack.Artist}";
+            LrcTrackInfoText.Text = $"{track.Title} • {track.Artist}";
 
-            string lyricsText = !string.IsNullOrWhiteSpace(EditLyricsBox.Text)
-                ? EditLyricsBox.Text
-                : (_loadedLyrics ?? await LrcService.LoadRawLrcForTrackAsync(_selectedTrack) ?? string.Empty);
+            string lyricsText;
+            if (EditModePanel.Visibility == Visibility.Visible && !string.IsNullOrWhiteSpace(EditLyricsBox.Text))
+            {
+                lyricsText = EditLyricsBox.Text;
+            }
+            else
+            {
+                lyricsText = _loadedLyrics ?? await LrcService.LoadRawLrcForTrackAsync(track) ?? string.Empty;
+                if (!ReferenceEquals(_selectedTrack, track)) return;
+            }
 
             LrcRawTextBox.Text = lyricsText;
+            _activeLrcLines = new List<LrcLine>();
+            LrcLinesListView.ItemsSource = null;
 
             InitializeLrcAudio();
 
@@ -1917,6 +2363,17 @@ namespace KakiEQ_WinUI.Views
             LrcGeneratorOverlay.Visibility = Visibility.Collapsed;
         }
 
+        private void LrcGeneratorOverlay_PreviewKeyDown(object sender, Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e)
+        {
+            if (LrcGeneratorOverlay.Visibility == Visibility.Visible &&
+                LrcSyncView.Visibility == Visibility.Visible &&
+                e.Key == Windows.System.VirtualKey.Space)
+            {
+                LrcStampCurrentLine_Click(sender, e);
+                e.Handled = true;
+            }
+        }
+
         private void InitializeLrcAudio()
         {
             StopLrcPlayback();
@@ -1925,7 +2382,8 @@ namespace KakiEQ_WinUI.Views
 
             try
             {
-                _lrcStream = Bass.CreateStream(_selectedTrack.FilePath, 0, 0, BassFlags.Prescan);
+                _lrcStream = Bass.CreateStream(_selectedTrack.FilePath, 0, 0, BassFlags.Float);
+                if (_lrcStream == 0) _lrcStream = Bass.CreateStream(_selectedTrack.FilePath, 0, 0, BassFlags.Default);
                 if (_lrcStream != 0)
                 {
                     long totalBytes = Bass.ChannelGetLength(_lrcStream, PositionFlags.Bytes);
@@ -2008,12 +2466,17 @@ namespace KakiEQ_WinUI.Views
             }
         }
 
+        private static bool IsLrcMetadataHeaderLine(string line)
+        {
+            return System.Text.RegularExpressions.Regex.IsMatch(line, @"^\[(ti|ar|al|by|au|length|offset|re|ve):.*\]$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        }
+
         private void LrcStartSync_Click(object sender, RoutedEventArgs e)
         {
             string raw = LrcRawTextBox.Text ?? string.Empty;
             var lines = raw.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None)
                            .Select(l => l.Trim())
-                           .Where(l => !string.IsNullOrEmpty(l))
+                           .Where(l => !string.IsNullOrEmpty(l) && !IsLrcMetadataHeaderLine(l))
                            .ToList();
 
             if (lines.Count == 0)
@@ -2028,7 +2491,10 @@ namespace KakiEQ_WinUI.Views
                 var parsedList = LrcService.Parse(lineText);
                 if (parsedList.Count > 0)
                 {
-                    _activeLrcLines.Add(parsedList[0]);
+                    foreach (var p in parsedList)
+                    {
+                        _activeLrcLines.Add(p);
+                    }
                 }
                 else
                 {
@@ -2084,8 +2550,6 @@ namespace KakiEQ_WinUI.Views
                 _activeLrcLines[idx].Timestamp = curPos;
 
                 int nextIdx = idx + 1;
-                LrcLinesListView.ItemsSource = null;
-                LrcLinesListView.ItemsSource = _activeLrcLines;
                 if (nextIdx < _activeLrcLines.Count)
                 {
                     LrcLinesListView.SelectedIndex = nextIdx;
@@ -2107,11 +2571,6 @@ namespace KakiEQ_WinUI.Views
                     long posBytes = Bass.ChannelGetPosition(_lrcStream, PositionFlags.Bytes);
                     double posSecs = Bass.ChannelBytes2Seconds(_lrcStream, posBytes);
                     line.Timestamp = TimeSpan.FromSeconds(posSecs);
-
-                    int curSel = LrcLinesListView.SelectedIndex;
-                    LrcLinesListView.ItemsSource = null;
-                    LrcLinesListView.ItemsSource = _activeLrcLines;
-                    LrcLinesListView.SelectedIndex = curSel;
                 }
             }
         }
@@ -2131,27 +2590,59 @@ namespace KakiEQ_WinUI.Views
         private async void SaveLrc_Click(object sender, RoutedEventArgs e)
         {
             if (_selectedTrack == null) return;
+            var track = _selectedTrack;
 
-            string finalLrc = string.Empty;
+            string finalLrc;
             if (LrcSyncView.Visibility == Visibility.Visible && _activeLrcLines.Count > 0)
             {
-                finalLrc = LrcService.Format(_activeLrcLines, _selectedTrack.Title, _selectedTrack.Artist, _selectedTrack.Album);
+                finalLrc = LrcService.Format(_activeLrcLines, track.Title, track.Artist, track.Album);
             }
             else
             {
                 finalLrc = LrcRawTextBox.Text ?? string.Empty;
             }
 
+            StopLrcPlayback();
+
             if (!string.IsNullOrWhiteSpace(finalLrc))
             {
-                await LrcService.SaveLrcForTrackAsync(_selectedTrack, finalLrc);
-                _loadedLyrics = finalLrc;
-                EditLyricsBox.Text = finalLrc;
-                DisplayLyricsStatusText.Text = "Letra sincronizada (LRC)";
-                MainViewModel.Instance?.NotifyLyricsChanged(_selectedTrack);
+                string trimmedLrc = finalLrc.Trim();
+                if (File.Exists(track.FilePath))
+                {
+                    try
+                    {
+                        var (fs, wt) = await ExecuteWithPlaybackFileUnlockedAsync(new[] { track.FilePath }, () =>
+                        {
+                            using var tfile = TagLib.File.Create(track.FilePath);
+                            bool isFlac = track.FilePath.EndsWith(".flac", StringComparison.OrdinalIgnoreCase) || tfile is TagLib.Flac.File;
+                            if (isFlac) tfile.RemoveTags(TagLib.TagTypes.Id3v1 | TagLib.TagTypes.Id3v2);
+                            tfile.Tag.Lyrics = trimmedLrc;
+                            if (isFlac) tfile.RemoveTags(TagLib.TagTypes.Id3v1 | TagLib.TagTypes.Id3v2);
+                            tfile.Save();
+                            var fi = new FileInfo(track.FilePath);
+                            return fi.Exists ? (fi.Length, fi.LastWriteTimeUtc.Ticks) : (0L, 0L);
+                        });
+                        if (fs > 0) track.FileSize = fs;
+                        if (wt > 0) track.LastWriteTimeUtcTicks = wt;
+                    }
+                    catch { }
+                }
+
+                await LrcService.SaveLrcForTrackAsync(track, trimmedLrc, embedIntoFile: false);
+                if (ReferenceEquals(_selectedTrack, track))
+                {
+                    _loadedLyrics = trimmedLrc;
+                    if (EditModePanel.Visibility == Visibility.Visible)
+                    {
+                        EditLyricsBox.Text = trimmedLrc;
+                    }
+                    DisplayLyricsStatusText.Text = (trimmedLrc.Contains("[") && trimmedLrc.Contains("]"))
+                        ? "Letra sincronizada (LRC)"
+                        : "Letra disponible (Texto plano)";
+                }
+                MainViewModel.Instance?.NotifyLyricsChanged(track);
             }
 
-            StopLrcPlayback();
             LrcGeneratorOverlay.Visibility = Visibility.Collapsed;
             ShowInfoDialog("LRC Guardado", "La letra sincronizada con marcas de tiempo se ha generado y guardado correctamente.");
         }

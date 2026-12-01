@@ -52,11 +52,6 @@ namespace KakiEQ_WinUI.Services.Data
 
         public async Task<List<Track>> GetAllTracksAsync()
         {
-            if (_cachedTracks != null)
-            {
-                return _cachedTracks.ToList();
-            }
-
             await _tracksLock.WaitAsync();
             try
             {
@@ -78,8 +73,7 @@ namespace KakiEQ_WinUI.Services.Data
             }
             catch
             {
-                _cachedTracks = new List<Track>();
-                return new List<Track>();
+                return _cachedTracks != null ? _cachedTracks.ToList() : new List<Track>();
             }
             finally
             {
@@ -160,12 +154,12 @@ namespace KakiEQ_WinUI.Services.Data
                 var json = await Task.Run(() => File.ReadAllText(_playlistsDbPath));
                 var playlists = JsonSerializer.Deserialize<List<Playlist>>(json) ?? new List<Playlist>();
                 _cachedPlaylists = playlists.Where(p => !p.IsCreateCard).ToList();
+                return _cachedPlaylists;
             }
             catch
             {
-                _cachedPlaylists = new List<Playlist>();
+                return _cachedPlaylists ?? new List<Playlist>();
             }
-            return _cachedPlaylists;
         }
 
         private async Task SavePlaylistsLockedAsync(List<Playlist> playlists)
@@ -186,6 +180,11 @@ namespace KakiEQ_WinUI.Services.Data
             await _playlistsLock.WaitAsync();
             try
             {
+                if (_cachedPlaylists != null)
+                {
+                    return _cachedPlaylists.Where(p => !p.IsCreateCard).ToList();
+                }
+
                 var playlists = await LoadPlaylistsLockedAsync();
                 return playlists.Where(p => !p.IsCreateCard).ToList();
             }
@@ -320,7 +319,7 @@ namespace KakiEQ_WinUI.Services.Data
                     {
                         playlist.TrackIds.Add(track.Id);
                     }
-                    if (!string.IsNullOrEmpty(track.FilePath) && !playlist.TrackFilePaths.Contains(track.FilePath))
+                    if (!string.IsNullOrEmpty(track.FilePath) && !playlist.TrackFilePaths.Any(p => string.Equals(p, track.FilePath, StringComparison.OrdinalIgnoreCase)))
                     {
                         playlist.TrackFilePaths.Add(track.FilePath);
                     }
@@ -555,7 +554,7 @@ namespace KakiEQ_WinUI.Services.Data
                 string safeName = string.Join("_", name.Split(Path.GetInvalidFileNameChars()));
                 try
                 {
-                    var files = Directory.GetFiles(artistsFolder, $"{safeName}*.jpg");
+                    var files = Directory.GetFiles(artistsFolder, $"{safeName}_*.*");
                     if (files.Length > 0)
                     {
                         return files.OrderByDescending(f => File.GetLastWriteTimeUtc(f)).First();
@@ -574,7 +573,7 @@ namespace KakiEQ_WinUI.Services.Data
 
             try
             {
-                var oldFiles = Directory.GetFiles(artistsFolder, $"{safeName}*.*");
+                var oldFiles = Directory.GetFiles(artistsFolder, $"{safeName}_*.*");
                 foreach (var old in oldFiles)
                 {
                     try { File.Delete(old); } catch { }
@@ -617,10 +616,10 @@ namespace KakiEQ_WinUI.Services.Data
                 _cachedDeviceEqProfiles = profiles;
                 return _cachedDeviceEqProfiles.Select(p => p.Clone()).ToList();
             }
-            catch
+            catch (Exception ex)
             {
-                _cachedDeviceEqProfiles = new List<DeviceEqProfile>();
-                return new List<DeviceEqProfile>();
+                System.Diagnostics.Debug.WriteLine($"[Database] Error reading device EQ profiles: {ex.Message}");
+                return _cachedDeviceEqProfiles?.Select(p => p.Clone()).ToList() ?? new List<DeviceEqProfile>();
             }
             finally
             {

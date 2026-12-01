@@ -210,6 +210,11 @@ namespace KakiEQ_WinUI.Helpers
                     apple.SetDashBox("com.apple.iTunes", "DISCSUBTITLE", string.Empty);
                     apple.SetDashBox("com.apple.iTunes", "DISC", string.Empty);
                 }
+
+                if (tfile.GetTag(TagLib.TagTypes.Asf, false) is TagLib.Asf.Tag asf)
+                {
+                    asf.RemoveDescriptors("WM/PartOfSet");
+                }
             }
             catch { }
         }
@@ -273,6 +278,35 @@ namespace KakiEQ_WinUI.Helpers
         }
 
         /// <summary>
+        /// <summary>
+        /// Reads missing Disc metadata off-thread without mutating Track instances.
+        /// Callers apply returned updates on the UI thread before persisting.
+        /// </summary>
+        public static Dictionary<Track, string> ExtractMissingDiscUpdates(IEnumerable<Track> tracks)
+        {
+            var updates = new Dictionary<Track, string>();
+            foreach (var t in tracks)
+            {
+                if (t == null || !string.IsNullOrWhiteSpace(t.Disc) || string.IsNullOrEmpty(t.FilePath) || !File.Exists(t.FilePath))
+                    continue;
+
+                try
+                {
+                    using var tfile = TagLib.File.Create(t.FilePath);
+                    string disc = GetDiscFromTag(tfile);
+                    if (!string.IsNullOrWhiteSpace(disc))
+                    {
+                        updates[t] = disc;
+                    }
+                }
+                catch
+                {
+                }
+            }
+            return updates;
+        }
+
+        /// <summary>
         /// Returns the effective group key for a track's disc metadata. Empty/unset defaults to "1".
         /// </summary>
         public static string NormalizeDiscGroupKey(string? discValue)
@@ -325,7 +359,9 @@ namespace KakiEQ_WinUI.Helpers
         /// Builds both the ordered playable track list and the UI display list (which includes Spotify-style
         /// "Disco X" header rows ONLY when the album has more than 1 distinct disc).
         /// </summary>
-        public static (List<Track> OrderedPlayableTracks, List<Track> DisplayTracks) BuildAlbumTrackLists(IEnumerable<Track> rawAlbumTracks)
+        public static (List<Track> OrderedPlayableTracks, List<Track> DisplayTracks) BuildAlbumTrackLists(
+            IEnumerable<Track> rawAlbumTracks,
+            IReadOnlyDictionary<Track, string>? discOverrides = null)
         {
             var trackList = rawAlbumTracks?.Where(t => !t.IsDiscHeader).ToList() ?? new List<Track>();
             if (trackList.Count == 0)
@@ -334,7 +370,7 @@ namespace KakiEQ_WinUI.Helpers
             }
 
             var discGroups = trackList
-                .GroupBy(t => NormalizeDiscGroupKey(t.Disc), StringComparer.CurrentCultureIgnoreCase)
+                .GroupBy(t => NormalizeDiscGroupKey(discOverrides != null && discOverrides.TryGetValue(t, out var ov) ? ov : t.Disc), StringComparer.CurrentCultureIgnoreCase)
                 .ToList();
 
             discGroups.Sort((g1, g2) => CompareDiscKeys(g1.Key, g2.Key));

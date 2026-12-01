@@ -107,8 +107,29 @@ namespace KakiEQ_WinUI.Services.Audio
         private long _loadRequestGeneration;
         private CancellationTokenSource? _lateProfileCts;
 
-        // Reference to current in-memory AI track data to prevent GC while playing
+        // Reference to current in-memory AI track data and pin to prevent GC relocation while playing
         private byte[]? _currentMemoryTrackData;
+        private GCHandle _memoryStreamPin;
+        private byte[]? _fadingOutMemoryTrackData;
+        private GCHandle _fadingOutMemoryPin;
+
+        private void FreeMemoryTrackPin()
+        {
+            if (_memoryStreamPin.IsAllocated)
+            {
+                _memoryStreamPin.Free();
+            }
+            _currentMemoryTrackData = null;
+        }
+
+        private void FreeFadingOutMemoryPin()
+        {
+            if (_fadingOutMemoryPin.IsAllocated)
+            {
+                _fadingOutMemoryPin.Free();
+            }
+            _fadingOutMemoryTrackData = null;
+        }
 
         private bool _isKaraokeMode = false;
         public bool IsKaraokeMode
@@ -679,6 +700,7 @@ namespace KakiEQ_WinUI.Services.Audio
                 Bass.StreamFree(_fadingOutStream);
                 _fadingOutStream = 0;
             }
+            FreeFadingOutMemoryPin();
         }
 
         private unsafe void OnOldStreamStemDsp(int handle, int channel, IntPtr buffer, int length, IntPtr user)
@@ -1202,7 +1224,6 @@ namespace KakiEQ_WinUI.Services.Audio
 
                     _currentLoadedFilePath = filePath;
                     _crossfadeTriggeredForCurrentTrack = false;
-                    _currentMemoryTrackData = null;
 
                     _currentNormalizationLinear = profile.LinearGain;
                     _currentNormalizationGainDb = profile.GainDb;
@@ -1253,6 +1274,12 @@ namespace KakiEQ_WinUI.Services.Audio
 
                         _multiOutput.SetNormalizationMultiplier(_volumeNormalizationEnabled ? profile.LinearGain : 1.0f, applyPrimaryVolume: false);
                         _equalizer.AttachToStream(newStream);
+
+                        // Transfer any active in-memory karaoke buffer pin to fading-out ownership until crossfade completes
+                        _fadingOutMemoryPin = _memoryStreamPin;
+                        _fadingOutMemoryTrackData = _currentMemoryTrackData;
+                        _memoryStreamPin = default;
+                        _currentMemoryTrackData = null;
 
                         if (currentExclusive)
                         {
@@ -1310,6 +1337,7 @@ namespace KakiEQ_WinUI.Services.Audio
                         Bass.StreamFree(_stream);
                         _stream = 0;
                     }
+                    FreeMemoryTrackPin();
 
                     _multiOutput.SetNormalizationMultiplier(_volumeNormalizationEnabled ? profile.LinearGain : 1.0f, applyPrimaryVolume: false);
                     _stream = preOpenedStream;
@@ -1395,15 +1423,22 @@ namespace KakiEQ_WinUI.Services.Audio
                     TimeSpan currentPos = CurrentPosition;
                     bool wasPlaying = IsPlaying;
 
+                    GCHandle newPin = GCHandle.Alloc(audioData, GCHandleType.Pinned);
+                    IntPtr memPtr = newPin.AddrOfPinnedObject();
                     BassFlags flags = BassFlags.Float | BassFlags.Prescan | (_wasapiExclusiveEnabled ? BassFlags.Decode : BassFlags.Default);
-                    int newStream = Bass.CreateStream(audioData, 0, audioData.Length, flags);
+                    int newStream = Bass.CreateStream(memPtr, 0, audioData.Length, flags);
                     if (newStream == 0)
                     {
-                        newStream = Bass.CreateStream(audioData, 0, audioData.Length, BassFlags.Prescan | (_wasapiExclusiveEnabled ? BassFlags.Decode : BassFlags.Default));
+                        newStream = Bass.CreateStream(memPtr, 0, audioData.Length, BassFlags.Prescan | (_wasapiExclusiveEnabled ? BassFlags.Decode : BassFlags.Default));
                     }
-                    if (newStream == 0) return false;
+                    if (newStream == 0)
+                    {
+                        if (newPin.IsAllocated) newPin.Free();
+                        return false;
+                    }
 
                     int oldStream = _stream;
+                    GCHandle oldPin = _memoryStreamPin;
                     if (_endSyncHandle != 0) { Bass.ChannelRemoveSync(oldStream, _endSyncHandle); _endSyncHandle = 0; }
                     if (_crossfadeSyncHandle != 0) { Bass.ChannelRemoveSync(oldStream, _crossfadeSyncHandle); _crossfadeSyncHandle = 0; }
 
@@ -1413,12 +1448,14 @@ namespace KakiEQ_WinUI.Services.Audio
                     float targetMemVol = _multiOutput.GetPrimaryDeviceEffectiveVolume();
                     _equalizer.AttachToStream(newStream);
 
+                    _memoryStreamPin = newPin;
+                    _currentMemoryTrackData = audioData;
+
                     if (_wasapiExclusiveEnabled)
                     {
                         _exclusiveNewGain = targetMemVol;
                         SetupStreamSyncs(newStream);
                         _stream = newStream;
-                        _currentMemoryTrackData = audioData;
                         EnsureExclusiveOutputReadyLocked(newStream, autoPlay: wasPlaying);
                     }
                     else
@@ -1427,7 +1464,6 @@ namespace KakiEQ_WinUI.Services.Audio
                         _multiOutput.AttachToStream(newStream);
                         SetupStreamSyncs(newStream);
                         _stream = newStream;
-                        _currentMemoryTrackData = audioData;
                         if (wasPlaying) Bass.ChannelPlay(newStream);
                     }
 
@@ -1435,6 +1471,10 @@ namespace KakiEQ_WinUI.Services.Audio
                     {
                         Bass.ChannelStop(oldStream);
                         Bass.StreamFree(oldStream);
+                    }
+                    if (oldPin.IsAllocated)
+                    {
+                        oldPin.Free();
                     }
 
                     PlaybackPositionChanged?.Invoke(this, EventArgs.Empty);
@@ -1474,7 +1514,6 @@ namespace KakiEQ_WinUI.Services.Audio
                         _exclusiveNewGain = targetMemVol;
                         SetupStreamSyncs(newStream);
                         _stream = newStream;
-                        _currentMemoryTrackData = null;
                         EnsureExclusiveOutputReadyLocked(newStream, autoPlay: wasPlaying);
                     }
                     else
@@ -1483,7 +1522,6 @@ namespace KakiEQ_WinUI.Services.Audio
                         _multiOutput.AttachToStream(newStream);
                         SetupStreamSyncs(newStream);
                         _stream = newStream;
-                        _currentMemoryTrackData = null;
                         if (wasPlaying) Bass.ChannelPlay(newStream);
                     }
 
@@ -1492,6 +1530,7 @@ namespace KakiEQ_WinUI.Services.Audio
                         Bass.ChannelStop(oldStream);
                         Bass.StreamFree(oldStream);
                     }
+                    FreeMemoryTrackPin();
 
                     PlaybackPositionChanged?.Invoke(this, EventArgs.Empty);
                     PlaybackStateChanged?.Invoke(this, EventArgs.Empty);
@@ -1999,7 +2038,10 @@ namespace KakiEQ_WinUI.Services.Audio
 
                 int totalOutSamples = outFrames * outCh;
                 int dst = offset;
-                if (_format.Encoding == NAudio.Wave.WaveFormatEncoding.IeeeFloat)
+                if (_format.Encoding == NAudio.Wave.WaveFormatEncoding.IeeeFloat ||
+                    (_format.Encoding == NAudio.Wave.WaveFormatEncoding.Extensible &&
+                     _format is NAudio.Wave.WaveFormatExtensible extFmt &&
+                     extFmt.SubFormat == new Guid("00000003-0000-0010-8000-00aa00389b71")))
                 {
                     Buffer.BlockCopy(finalSamples, 0, buffer, offset, totalOutSamples * sizeof(float));
                 }
@@ -2036,6 +2078,7 @@ namespace KakiEQ_WinUI.Services.Audio
 
         public void Dispose()
         {
+            CancelPendingLateProfile();
             lock (_lock)
             {
                 StopAndFreeFadingOutStreamLocked();
@@ -2047,7 +2090,7 @@ namespace KakiEQ_WinUI.Services.Audio
                     Bass.StreamFree(_stream);
                     _stream = 0;
                 }
-                _currentMemoryTrackData = null;
+                FreeMemoryTrackPin();
                 _systemAudioRouting.Dispose();
                 _multiOutput.Dispose();
             }

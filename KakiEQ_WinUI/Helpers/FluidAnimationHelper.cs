@@ -59,67 +59,43 @@ namespace KakiEQ_WinUI.Helpers
 
         private static void OnEnableGridViewReflowChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
         {
-            if (d is ListViewBase listViewBase && e.NewValue is bool enabled && enabled)
+            if (d is GridView gridView && e.NewValue is bool enabled && enabled)
             {
-                EnsureListViewBaseTransitions(listViewBase);
-
-                if (listViewBase is GridView gridView)
-                {
-                    gridView.Loaded -= GridView_ResponsiveSizeChanged;
-                    gridView.Loaded += GridView_ResponsiveSizeChanged;
-                    gridView.SizeChanged -= GridView_ResponsiveSizeChanged;
-                    gridView.SizeChanged += GridView_ResponsiveSizeChanged;
-                }
+                gridView.Loaded -= GridView_ResponsiveSizeChanged;
+                gridView.Loaded += GridView_ResponsiveSizeChanged;
+                gridView.SizeChanged -= GridView_ResponsiveSizeChanged;
+                gridView.SizeChanged += GridView_ResponsiveSizeChanged;
             }
         }
 
-        private static void EnsureListViewBaseTransitions(ListViewBase listViewBase)
-        {
-            try
-            {
-                if (listViewBase.ItemContainerTransitions == null)
-                {
-                    listViewBase.ItemContainerTransitions = new TransitionCollection();
-                }
-
-                bool hasReposition = false;
-                foreach (var t in listViewBase.ItemContainerTransitions)
-                {
-                    if (t is RepositionThemeTransition)
-                    {
-                        hasReposition = true;
-                        break;
-                    }
-                }
-
-                if (!hasReposition)
-                {
-                    listViewBase.ItemContainerTransitions.Add(new RepositionThemeTransition
-                    {
-                        IsStaggeringEnabled = false
-                    });
-                }
-            }
-            catch { }
-        }
+        private static readonly DependencyProperty LastReflowWidthProperty =
+            DependencyProperty.RegisterAttached("LastReflowWidth", typeof(double), typeof(FluidAnimationHelper), new PropertyMetadata(0.0));
 
         private static void GridView_ResponsiveSizeChanged(object sender, RoutedEventArgs e)
         {
-            if (sender is GridView gridView)
+            if (sender is GridView gridView && gridView.Visibility == Visibility.Visible)
             {
+                double curW = gridView.ActualWidth;
+                if (curW <= 100) return;
+
+                double lastW = (double)gridView.GetValue(LastReflowWidthProperty);
+                if (Math.Abs(curW - lastW) < 0.75 && e is SizeChangedEventArgs)
+                    return;
+
+                gridView.SetValue(LastReflowWidthProperty, curW);
                 UpdateGridViewFullWidthItems(gridView);
             }
         }
 
         /// <summary>
         /// Dynamically adjusts ItemsWrapGrid.ItemWidth and ItemHeight so that cards always fill 100%
-        /// of the horizontal space with zero wasted gap on the right.
+        /// of the horizontal space with zero wasted gap on the right while maintaining exact 1:1 square covers.
         /// </summary>
         public static void UpdateGridViewFullWidthItems(GridView gridView)
         {
             try
             {
-                if (gridView.ActualWidth <= 100) return;
+                if (gridView.Visibility != Visibility.Visible || gridView.ActualWidth <= 100) return;
                 if (gridView.ItemsPanelRoot is not ItemsWrapGrid wrapGrid) return;
 
                 // Do not override fixed small side-grids (like AlbumDetailView's 330px "More by Artist" grid or ArtistDetailView's 145x200 tiles)
@@ -131,11 +107,12 @@ namespace KakiEQ_WinUI.Helpers
 
                 string name = gridView.Name ?? string.Empty;
                 bool isHomeGrid = name is "HistoryGridView" or "SuggestedGridView" or "FavoriteGridView";
+                bool isArtistsGrid = name == "ArtistsGridView";
 
                 int columns;
                 if (isHomeGrid)
                 {
-                    // Home grids have 10 items: 10 columns on ultra-wide, 5 on standard desktop, 4/3/2 on narrower windows
+                    // Home grids have up to 10 items: 10 columns on ultra-wide, 5 on standard desktop, 4/3/2 on narrower windows
                     if (availWidth >= 1420)
                         columns = 10;
                     else if (availWidth >= 760)
@@ -147,9 +124,14 @@ namespace KakiEQ_WinUI.Helpers
                     else
                         columns = 2;
                 }
+                else if (isArtistsGrid)
+                {
+                    int minCols = availWidth < 290 ? 1 : (availWidth < 430 ? 2 : 3);
+                    columns = Math.Max(minCols, (int)Math.Round(availWidth / 172.0));
+                }
                 else
                 {
-                    // Albums, Artists, Playlists: target ~172px per card, minimum 2 columns on very thin windows
+                    // Albums, Playlists: target ~172px per card, minimum 2 columns on very thin windows
                     int minCols = availWidth < 380 ? 2 : 3;
                     columns = Math.Max(minCols, (int)Math.Round(availWidth / 172.0));
                 }
@@ -157,9 +139,23 @@ namespace KakiEQ_WinUI.Helpers
                 double exactItemWidth = Math.Floor(availWidth / columns);
                 if (exactItemWidth < 100) exactItemWidth = 100;
 
-                // Maintain square cover ratio + outer Margin="5" (10px) + bottom metadata stack
-                double textHeight = name == "PlaylistsGridView" ? 68.0 : 64.0;
-                double exactItemHeight = Math.Floor(exactItemWidth + textHeight);
+                // Outer Border Margin="5" (10px V, 10px H), cover Border Margin="1,1,1,0" (2px H, 1px top),
+                // footer Row 1 Margin="1,0,1,1" (1px bottom) + explicit footer height:
+                // Albums/Home = 52px -> ItemHeight = ItemWidth + 52 -> CoverWidth == CoverHeight == ItemWidth - 12 (strict 1:1)
+                // Playlists   = 56px -> ItemHeight = ItemWidth + 56 -> CoverWidth == CoverHeight == ItemWidth - 12 (strict 1:1)
+                double exactItemHeight;
+                if (isArtistsGrid)
+                {
+                    exactItemHeight = Math.Clamp(Math.Floor(exactItemWidth + 24.0), 178.0, 212.0);
+                }
+                else if (name == "PlaylistsGridView")
+                {
+                    exactItemHeight = Math.Floor(exactItemWidth + 56.0);
+                }
+                else
+                {
+                    exactItemHeight = Math.Floor(exactItemWidth + 52.0);
+                }
 
                 if (Math.Abs(wrapGrid.ItemWidth - exactItemWidth) >= 1.0 ||
                     Math.Abs(wrapGrid.ItemHeight - exactItemHeight) >= 1.0)
@@ -419,19 +415,44 @@ namespace KakiEQ_WinUI.Helpers
                         }
                         else
                         {
-                            if (rect.GetValue(OriginalStrokeProperty) is Brush origBrush)
+                            if (!TryApplyThemeBorderBrush(rect))
                             {
-                                rect.Stroke = origBrush;
-                            }
-                            if (rect.GetValue(OriginalStrokeThicknessProperty) is double origThickness)
-                            {
-                                rect.StrokeThickness = origThickness;
+                                if (rect.GetValue(OriginalStrokeProperty) is Brush origBrush)
+                                {
+                                    rect.Stroke = origBrush;
+                                }
+                                if (rect.GetValue(OriginalStrokeThicknessProperty) is double origThickness)
+                                {
+                                    rect.StrokeThickness = origThickness;
+                                }
                             }
                         }
                     }
                 }
             }
             catch { }
+        }
+
+        private static bool TryApplyThemeBorderBrush(Rectangle rect)
+        {
+            try
+            {
+                string themeKey = rect.ActualTheme == ElementTheme.Light ? "Light" : "Dark";
+                if (Application.Current.Resources.ThemeDictionaries.TryGetValue(themeKey, out object? dictObj)
+                    && dictObj is ResourceDictionary dict
+                    && dict.TryGetValue("AppBorder", out object? val)
+                    && val is Brush brush)
+                {
+                    rect.Stroke = brush;
+                    if (rect.GetValue(OriginalStrokeThicknessProperty) is double origThickness)
+                    {
+                        rect.StrokeThickness = origThickness;
+                    }
+                    return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         private static Rectangle? FindUniformBorderRectangle(DependencyObject parent)
@@ -474,14 +495,14 @@ namespace KakiEQ_WinUI.Helpers
         }
 
         /// <summary>
-        /// Runs a smooth, hit-test-safe GPU entrance animation on the active Page content when Maximizing or Restoring.
+        /// Runs a fast, GPU-only composition settle animation on the active Page content when Maximizing or Restoring.
         /// </summary>
         public static void PlayWindowStateReflowAnimation(FrameworkElement? pageElement, bool isMaximized)
         {
-            if (pageElement == null) return;
+            if (pageElement == null || pageElement.Visibility != Visibility.Visible) return;
             try
             {
-                ElementCompositionPreview.SetIsTranslationEnabled(pageElement, true);
+                EnsureTranslationPrepared(pageElement);
                 var visual = ElementCompositionPreview.GetElementVisual(pageElement);
                 var compositor = visual.Compositor;
 
@@ -490,20 +511,11 @@ namespace KakiEQ_WinUI.Helpers
                     new Vector2(0.3f, 1.0f));
 
                 var transAnim = compositor.CreateVector3KeyFrameAnimation();
-                transAnim.InsertKeyFrame(0f, new Vector3(0f, isMaximized ? 8f : -6f, 0f));
+                transAnim.InsertKeyFrame(0f, new Vector3(0f, isMaximized ? 6f : -4f, 0f));
                 transAnim.InsertKeyFrame(1f, Vector3.Zero, easing);
-                transAnim.Duration = TimeSpan.FromMilliseconds(260);
-
-                var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
-                opacityAnim.InsertKeyFrame(0f, 0.90f);
-                opacityAnim.InsertKeyFrame(1f, 1.0f, easing);
-                opacityAnim.Duration = TimeSpan.FromMilliseconds(220);
+                transAnim.Duration = TimeSpan.FromMilliseconds(165);
 
                 visual.StartAnimation("Translation", transAnim);
-                visual.StartAnimation("Opacity", opacityAnim);
-
-                // Refresh all GridViews inside the page so their columns fill 100% of the new window width
-                RefreshAllGridViews(pageElement);
             }
             catch { }
         }
@@ -526,16 +538,15 @@ namespace KakiEQ_WinUI.Helpers
         }
 
         /// <summary>
-        /// Toggles a persistently mounted Page between active (visible & interactive) and inactive
-        /// (transparent & hit-test disabled, while remaining mounted in the visual tree so its
-        /// virtualized GridView/ListView items and GPU cover textures are never destroyed).
+        /// Toggles a persistently mounted Page between active (visible & interactive) and collapsed
+        /// (excluded from all Measure/Arrange/SizeChanged passes while keeping its instance in memory).
         /// </summary>
         public static void SetPageActiveState(FrameworkElement? page, bool isActive, bool animateEntrance = true)
         {
             if (page == null) return;
             try
             {
-                ElementCompositionPreview.SetIsTranslationEnabled(page, true);
+                EnsureTranslationPrepared(page);
                 var visual = ElementCompositionPreview.GetElementVisual(page);
 
                 if (!isActive)
@@ -544,11 +555,14 @@ namespace KakiEQ_WinUI.Helpers
                     Canvas.SetZIndex(page, 0);
                     visual.StopAnimation("Opacity");
                     visual.StopAnimation("Translation");
+                    visual.StopAnimation("Scale");
+                    visual.Scale = Vector3.One;
                     visual.Opacity = 0f;
-                    page.Opacity = 0.0;
+                    page.Visibility = Visibility.Collapsed;
                     return;
                 }
 
+                page.Visibility = Visibility.Visible;
                 page.IsHitTestVisible = true;
                 Canvas.SetZIndex(page, 10);
                 page.Opacity = 1.0;
@@ -558,6 +572,8 @@ namespace KakiEQ_WinUI.Helpers
                 {
                     visual.StopAnimation("Opacity");
                     visual.StopAnimation("Translation");
+                    visual.StopAnimation("Scale");
+                    visual.Scale = Vector3.One;
                     visual.Opacity = 1.0f;
                     return;
                 }

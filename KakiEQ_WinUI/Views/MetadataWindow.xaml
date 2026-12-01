@@ -365,8 +365,8 @@
                                                     <ColumnDefinition Width="32"/>
                                                     <ColumnDefinition Width="*"/>
                                                 </Grid.ColumnDefinitions>
-                                                <TextBlock Grid.Column="0" Text="{x:Bind DisplayIndexFormatted}" FontSize="11" Foreground="{ThemeResource AppTextMuted}"/>
-                                                <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontSize="12" Foreground="{ThemeResource AppTextPrimary}" TextTrimming="CharacterEllipsis"/>
+                                                <TextBlock Grid.Column="0" Text="{x:Bind DisplayIndexFormatted, Mode=OneWay}" FontSize="11" Foreground="{ThemeResource AppTextMuted}"/>
+                                                <TextBlock Grid.Column="1" Text="{x:Bind Title, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextPrimary}" TextTrimming="CharacterEllipsis"/>
                                             </Grid>
                                         </DataTemplate>
                                     </ListView.ItemTemplate>
@@ -566,21 +566,21 @@
                                         <ColumnDefinition Width="64"/>
                                     </Grid.ColumnDefinitions>
 
-                                    <TextBlock Grid.Column="0" Text="{x:Bind DisplayIndexFormatted}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
+                                    <TextBlock Grid.Column="0" Text="{x:Bind DisplayIndexFormatted, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
                                                VerticalAlignment="Center" HorizontalAlignment="Center"/>
 
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                                        <TextBlock Text="{x:Bind Title}" FontSize="13" FontWeight="SemiBold"
+                                        <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontSize="13" FontWeight="SemiBold"
                                                    Foreground="{ThemeResource AppTextPrimary}" TextTrimming="CharacterEllipsis"/>
                                     </StackPanel>
 
-                                    <TextBlock Grid.Column="2" Text="{x:Bind Artist}" FontSize="12" Foreground="{ThemeResource AppTextSecondary}"
+                                    <TextBlock Grid.Column="2" Text="{x:Bind Artist, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextSecondary}"
                                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
 
-                                    <TextBlock Grid.Column="3" Text="{x:Bind Album}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
+                                    <TextBlock Grid.Column="3" Text="{x:Bind Album, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
                                                VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
 
-                                    <TextBlock Grid.Column="4" Text="{x:Bind DurationFormatted}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
+                                    <TextBlock Grid.Column="4" Text="{x:Bind DurationFormatted, Mode=OneWay}" FontSize="12" Foreground="{ThemeResource AppTextMuted}"
                                                VerticalAlignment="Center" HorizontalAlignment="Right"/>
                                 </Grid>
                             </DataTemplate>
@@ -664,6 +664,7 @@
         <Grid x:Name="LrcGeneratorOverlay"
               Grid.RowSpan="2"
               Visibility="Collapsed"
+              PreviewKeyDown="LrcGeneratorOverlay_PreviewKeyDown"
               Background="{ThemeResource AppOverlayBg}"
               Canvas.ZIndex="300"
               Padding="32">
@@ -786,7 +787,7 @@
                                             </Grid.ColumnDefinitions>
 
                                             <Border Grid.Column="0" Background="{ThemeResource AppAccentContainer}" CornerRadius="8" Padding="6,2" HorizontalAlignment="Left">
-                                                <TextBlock Text="{x:Bind TimestampFormatted}" FontSize="11" FontWeight="Bold" Foreground="{ThemeResource AppAccentText}" FontFamily="Consolas"/>
+                                                <TextBlock Text="{x:Bind TimestampFormatted, Mode=OneWay}" FontSize="11" FontWeight="Bold" Foreground="{ThemeResource AppAccentText}" FontFamily="Consolas"/>
                                             </Border>
 
                                             <TextBlock Grid.Column="1" Text="{x:Bind Text}" FontSize="13" Foreground="{ThemeResource AppTextPrimary}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>

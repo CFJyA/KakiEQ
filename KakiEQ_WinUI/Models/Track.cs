@@ -296,6 +296,8 @@ namespace KakiEQ_WinUI.Models
         }
 
         private string _releaseType = string.Empty;
+
+        [JsonIgnore]
         public string ReleaseType
         {
             get => string.IsNullOrEmpty(_releaseType) ? Helpers.ReleaseTypeHelper.TypeAlbum : _releaseType;
@@ -309,6 +311,16 @@ namespace KakiEQ_WinUI.Models
                     OnPropertyChanged(nameof(ReleaseTypeFormatted));
                 }
             }
+        }
+
+        [JsonIgnore]
+        public bool HasExplicitReleaseType => !string.IsNullOrEmpty(_releaseType);
+
+        [JsonPropertyName("ReleaseType")]
+        public string RawReleaseType
+        {
+            get => _releaseType;
+            set => ReleaseType = value;
         }
 
         [JsonIgnore]

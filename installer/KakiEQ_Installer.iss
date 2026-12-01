@@ -1,5 +1,5 @@
 #define MyAppName "Kaki EQ"
-#define MyAppVersion "2.0.1"
+#define MyAppVersion "2.0.2"
 #define MyAppPublisher "CFJyA"
 #define MyAppExeName "KakiEQ_WinUI.exe"
 
@@ -12,7 +12,7 @@ DefaultDirName={autopf}\{#MyAppName}
 DefaultGroupName={#MyAppName}
 AllowNoIcons=yes
 OutputDir=Output
-OutputBaseFilename=KakiEQ_Setup_v2.0.1
+OutputBaseFilename=KakiEQ_Setup_v2.0.2
 SetupIconFile=..\KakiEQ_WinUI\Assets\Kaki_Oficial_Blanco.ico
 UninstallDisplayIcon={app}\Assets\Kaki_Oficial_Blanco.ico
 Compression=lzma2/ultra64

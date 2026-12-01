@@ -28,8 +28,10 @@ namespace KakiEQ_WinUI.Helpers
             {
                 Directory.CreateDirectory(BlurCacheDir);
 
+                var srcInfo = new FileInfo(originalCoverPath);
+                string keyInput = $"{originalCoverPath}|{srcInfo.Length}|{srcInfo.LastWriteTimeUtc.Ticks}";
                 using var md5 = MD5.Create();
-                string hash = Convert.ToHexString(md5.ComputeHash(Encoding.UTF8.GetBytes(originalCoverPath)));
+                string hash = Convert.ToHexString(md5.ComputeHash(Encoding.UTF8.GetBytes(keyInput)));
                 string blurPath = Path.Combine(BlurCacheDir, $"{hash}_blur80.jpg");
 
                 if (File.Exists(blurPath))
@@ -39,20 +41,22 @@ namespace KakiEQ_WinUI.Helpers
                         return blurPath;
                 }
 
+                string? effectiveSource = null;
                 return await Task.Run(async () =>
                 {
                     try
                     {
-                        string? effectiveSource = ImageHelper.EnsureDisplayableImage(originalCoverPath);
+                        effectiveSource = ImageHelper.EnsureDisplayableImage(originalCoverPath);
                         if (string.IsNullOrEmpty(effectiveSource) || !File.Exists(effectiveSource))
                             return null;
                         using var inFs = new FileStream(effectiveSource, FileMode.Open, FileAccess.Read, FileShare.Read);
                         using var inStream = inFs.AsRandomAccessStream();
                         var decoder = await BitmapDecoder.CreateAsync(inStream);
 
-                        // Downscale to 120x120 for an ~80% smooth frosted blur where the artwork is distinguishable
-                        uint targetW = 120;
-                        uint targetH = 120;
+                        uint origW = Math.Max(1u, decoder.PixelWidth);
+                        uint origH = Math.Max(1u, decoder.PixelHeight);
+                        uint targetW = origW >= origH ? 120u : Math.Max(24u, (uint)Math.Round(120.0 * origW / origH));
+                        uint targetH = origH >= origW ? 120u : Math.Max(24u, (uint)Math.Round(120.0 * origH / origW));
 
                         var transform = new BitmapTransform
                         {
@@ -87,7 +91,7 @@ namespace KakiEQ_WinUI.Helpers
                     catch (Exception ex)
                     {
                         System.Diagnostics.Debug.WriteLine($"[ImageBlurHelper] Error generating blur: {ex.Message}");
-                        return originalCoverPath;
+                        return effectiveSource ?? ImageHelper.EnsureDisplayableImage(originalCoverPath);
                     }
                 });
             }

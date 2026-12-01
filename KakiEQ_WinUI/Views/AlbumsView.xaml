@@ -34,8 +34,8 @@
                         </Grid>
                     </Border>
 
-                    <!-- Bottom Tag -->
-                    <Border Grid.Row="1" Background="{ThemeResource AppSurfaceElevated}" BorderBrush="{ThemeResource AppBorder}" BorderThickness="0,1,0,0" CornerRadius="0,0,16,16" Padding="10,7" Margin="1,0,1,1">
+                    <!-- Bottom Tag (Fixed 52px height guarantees exact 1:1 square cover container in Row 0) -->
+                    <Border Grid.Row="1" Height="52" Background="{ThemeResource AppSurfaceElevated}" BorderBrush="{ThemeResource AppBorder}" BorderThickness="0,1,0,0" CornerRadius="0,0,16,16" Padding="10,7" Margin="1,0,1,1">
                         <StackPanel VerticalAlignment="Center">
                             <TextBlock Text="{x:Bind Title, Mode=OneWay}" FontWeight="Bold" FontSize="12" Foreground="{ThemeResource AppTextPrimary}"
                                        TextTrimming="CharacterEllipsis" MaxLines="1"/>
@@ -142,9 +142,7 @@
                   ItemTemplate="{StaticResource AlbumCardTemplate}"
                   helpers:FluidAnimationHelper.EnableGridViewReflow="True">
             <GridView.ItemContainerTransitions>
-                <TransitionCollection>
-                    <RepositionThemeTransition IsStaggeringEnabled="False"/>
-                </TransitionCollection>
+                <TransitionCollection/>
             </GridView.ItemContainerTransitions>
             <GridView.ItemContainerStyle>
                 <Style TargetType="GridViewItem">
@@ -167,7 +165,7 @@
             </GridView.ItemContainerStyle>
             <GridView.ItemsPanel>
                 <ItemsPanelTemplate>
-                    <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="234"/>
+                    <ItemsWrapGrid Orientation="Horizontal" HorizontalAlignment="Left" ItemWidth="174" ItemHeight="226"/>
                 </ItemsPanelTemplate>
             </GridView.ItemsPanel>
         </GridView>
