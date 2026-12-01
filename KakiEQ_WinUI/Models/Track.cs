@@ -255,6 +255,9 @@ namespace KakiEQ_WinUI.Models
             }
         }
 
+        public long FileSize { get; set; }
+        public long LastWriteTimeUtcTicks { get; set; }
+
         // --- Harmonic Analysis (BPM & Camelot Key) ---
         private double _bpm;
         public double Bpm

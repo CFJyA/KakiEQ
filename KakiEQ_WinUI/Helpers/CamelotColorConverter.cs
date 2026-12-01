@@ -66,9 +66,18 @@ namespace KakiEQ_WinUI.Helpers
         };
 
         private static readonly ConcurrentDictionary<string, SolidColorBrush> BackgroundBrushCache = new(StringComparer.OrdinalIgnoreCase);
-        private static readonly SolidColorBrush DefaultBackgroundBrush = new(Color.FromArgb(255, 0x6C, 0x5C, 0xE7));
-        private static readonly SolidColorBrush WhiteForegroundBrush = new(Color.FromArgb(255, 0xFF, 0xFF, 0xFF));
-        private static readonly SolidColorBrush BlackForegroundBrush = new(Color.FromArgb(255, 0x00, 0x00, 0x00));
+        private static SolidColorBrush? _defaultBackgroundBrush;
+        private static SolidColorBrush? _whiteForegroundBrush;
+        private static SolidColorBrush? _blackForegroundBrush;
+
+        private static SolidColorBrush DefaultBackgroundBrush =>
+            _defaultBackgroundBrush ??= new SolidColorBrush(Color.FromArgb(255, 0x6C, 0x5C, 0xE7));
+
+        private static SolidColorBrush WhiteForegroundBrush =>
+            _whiteForegroundBrush ??= new SolidColorBrush(Color.FromArgb(255, 0xFF, 0xFF, 0xFF));
+
+        private static SolidColorBrush BlackForegroundBrush =>
+            _blackForegroundBrush ??= new SolidColorBrush(Color.FromArgb(255, 0x00, 0x00, 0x00));
 
         /// <summary>
         /// Normaliza una cadena de clave Camelot (ej. "08a" -> "8A"). Devuelve cadena vacía si no es válida.

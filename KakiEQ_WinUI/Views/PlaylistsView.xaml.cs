@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Specialized;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Navigation;
@@ -11,6 +13,7 @@ namespace KakiEQ_WinUI.Views
     public sealed partial class PlaylistsView : Page
     {
         public PlaylistsViewModel? ViewModel => (DataContext as PlaylistsViewModel) ?? MainViewModel.Instance?.PlaylistsVm;
+        private PlaylistsViewModel? _subscribedVm;
 
         public PlaylistsView()
         {
@@ -19,10 +22,44 @@ namespace KakiEQ_WinUI.Views
                 DataContext = MainViewModel.Instance.PlaylistsVm;
             }
             InitializeComponent();
+            AttachCollectionAnimationHook(ViewModel);
             DataContextChanged += (s, e) =>
             {
                 Bindings?.Update();
+                AttachCollectionAnimationHook(ViewModel);
             };
+        }
+
+        private void AttachCollectionAnimationHook(PlaylistsViewModel? vm)
+        {
+            if (ReferenceEquals(_subscribedVm, vm)) return;
+            if (_subscribedVm != null)
+            {
+                _subscribedVm.Playlists.CollectionChanged -= Playlists_CollectionChanged;
+            }
+            _subscribedVm = vm;
+            if (_subscribedVm != null)
+            {
+                _subscribedVm.Playlists.CollectionChanged += Playlists_CollectionChanged;
+            }
+        }
+
+        private void Playlists_CollectionChanged(object? sender, NotifyCollectionChangedEventArgs e)
+        {
+            if (e.Action != NotifyCollectionChangedAction.Add || e.NewItems == null) return;
+            foreach (var item in e.NewItems)
+            {
+                if (item is Playlist p && !p.IsCreateCard)
+                {
+                    DispatcherQueue?.TryEnqueue(DispatcherQueuePriority.Normal, () =>
+                    {
+                        if (PlaylistsGridView?.ContainerFromItem(p) is FrameworkElement container)
+                        {
+                            FluidAnimationHelper.AnimatePopIn(container);
+                        }
+                    });
+                }
+            }
         }
 
         protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -55,11 +92,7 @@ namespace KakiEQ_WinUI.Views
             var xamlRoot = this.XamlRoot ?? MainWindow.Instance?.Content?.XamlRoot;
             if (xamlRoot == null) return;
 
-            var newPl = await PlaylistDialogHelper.ShowCreatePlaylistDialogAsync(xamlRoot);
-            if (newPl != null && ViewModel != null)
-            {
-                await ViewModel.LoadPlaylistsAsync();
-            }
+            await PlaylistDialogHelper.ShowCreatePlaylistDialogAsync(xamlRoot);
         }
 
         private async void PlayPlaylist_Click(object sender, RoutedEventArgs e)
@@ -85,11 +118,7 @@ namespace KakiEQ_WinUI.Views
                 var xamlRoot = this.XamlRoot ?? MainWindow.Instance?.Content?.XamlRoot;
                 if (xamlRoot == null) return;
 
-                bool edited = await PlaylistDialogHelper.ShowEditPlaylistDialogAsync(xamlRoot, playlist);
-                if (edited && ViewModel != null)
-                {
-                    await ViewModel.LoadPlaylistsAsync();
-                }
+                await PlaylistDialogHelper.ShowEditPlaylistDialogAsync(xamlRoot, playlist);
             }
         }
 

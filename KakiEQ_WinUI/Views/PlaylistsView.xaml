@@ -141,7 +141,7 @@
                         </Border>
 
                         <!-- 2. '+' Create Playlist Card (Prompt Card) -->
-                        <Border Visibility="{x:Bind IsCreateCardVisibility, Mode=OneTime}"
+                        <Border Visibility="{x:Bind IsCreateCardVisibility, Mode=OneWay}"
                                 Background="{ThemeResource AppAccentSurface}" BorderThickness="0" CornerRadius="16"
                                 helpers:FluidAnimationHelper.HoverMode="Card"
                                 helpers:FluidAnimationHelper.IsFluidLayoutEnabled="True">

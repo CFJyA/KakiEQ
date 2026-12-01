@@ -1,7 +1,12 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using KakiEQ_WinUI.Models;
 
@@ -10,230 +15,321 @@ namespace KakiEQ_WinUI.Services.Data
     public class LibraryService
     {
         private readonly DatabaseService _dbService;
+        private readonly string? _customCoversFolder;
 
-        public LibraryService(DatabaseService dbService)
+        private static readonly HashSet<string> SupportedAudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+        {
+            ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".wma", ".opus"
+        };
+
+        public LibraryService(DatabaseService dbService, string? customCoversFolder = null)
         {
             _dbService = dbService;
+            _customCoversFolder = customCoversFolder;
         }
 
         public async Task<int> ScanFolderAsync(string folderPath, IProgress<(int current, int total, string file)>? progress = null)
         {
+            var (count, _) = await ScanFolderWithStatusAsync(folderPath, progress);
+            return count;
+        }
+
+        public async Task<(int totalCount, bool hasChanges)> ScanFolderWithStatusAsync(
+            string folderPath,
+            IProgress<(int current, int total, string file)>? progress = null)
+        {
             if (string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
-                return 0;
+                return (0, false);
 
-            var files = new List<string>();
-            try
+            var scannedFiles = await Task.Run(() =>
             {
-                var exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+                var result = new List<(FileInfo info, string ext)>(512);
+                try
                 {
-                    ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".wma", ".opus"
-                };
-
-                await Task.Run(() =>
-                {
-                    foreach (var file in Directory.EnumerateFiles(folderPath, "*.*", SearchOption.AllDirectories))
+                    var dirInfo = new DirectoryInfo(folderPath);
+                    var enumOpts = new EnumerationOptions
                     {
-                        if (exts.Contains(Path.GetExtension(file)))
+                        IgnoreInaccessible = true,
+                        RecurseSubdirectories = true,
+                        AttributesToSkip = FileAttributes.ReparsePoint | FileAttributes.System
+                    };
+
+                    foreach (var fi in dirInfo.EnumerateFiles("*", enumOpts))
+                    {
+                        string ext = fi.Extension;
+                        if (!string.IsNullOrEmpty(ext) && SupportedAudioExtensions.Contains(ext))
                         {
-                            files.Add(file);
+                            result.Add((fi, ext));
                         }
                     }
-                });
-            }
-            catch (Exception ex)
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine("Error enumerating music files: " + ex.Message);
+                }
+                return result;
+            });
+
+            int total = scannedFiles.Count;
+            if (total == 0)
             {
-                System.Diagnostics.Debug.WriteLine("Error enumerating music files: " + ex.Message);
-                return 0;
+                var prevEmptyCheck = await _dbService.GetAllTracksAsync();
+                if (prevEmptyCheck.Count > 0)
+                {
+                    await _dbService.InsertTracksAsync(Array.Empty<Track>());
+                    return (0, true);
+                }
+                return (0, false);
             }
 
-            int total = files.Count;
-            var tracks = new List<Track>();
-            var cacheFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KakiEQ", "Covers");
+            var cacheFolder = !string.IsNullOrWhiteSpace(_customCoversFolder)
+                ? _customCoversFolder
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KakiEQ", "Covers");
             Directory.CreateDirectory(cacheFolder);
 
             var existingTracks = await _dbService.GetAllTracksAsync();
-            var existingMap = existingTracks.Where(t => !string.IsNullOrEmpty(t.FilePath))
-                                           .GroupBy(t => t.FilePath, StringComparer.OrdinalIgnoreCase)
-                                           .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            var existingMap = new Dictionary<string, Track>(existingTracks.Count, StringComparer.OrdinalIgnoreCase);
+            int maxExistingId = 0;
+            foreach (var t in existingTracks)
+            {
+                if (t.Id > maxExistingId) maxExistingId = t.Id;
+                if (!string.IsNullOrEmpty(t.FilePath) && !existingMap.ContainsKey(t.FilePath))
+                {
+                    existingMap[t.FilePath] = t;
+                }
+            }
 
-            int nextAvailableId = existingTracks.Count > 0 ? existingTracks.Max(t => t.Id) + 1 : 1;
+            // Assign deterministic unique Track IDs ahead of parallel scan
+            int nextAvailableId = maxExistingId + 1;
             var usedTrackIds = new HashSet<int>();
+            var workItems = new (FileInfo info, string ext, int stableId, Track? existing)[total];
+
+            for (int i = 0; i < total; i++)
+            {
+                var (fi, ext) = scannedFiles[i];
+                string fullPath = fi.FullName;
+                existingMap.TryGetValue(fullPath, out var existing);
+
+                int stableTrackId;
+                if (existing != null && existing.Id > 0 && usedTrackIds.Add(existing.Id))
+                {
+                    stableTrackId = existing.Id;
+                }
+                else
+                {
+                    while (!usedTrackIds.Add(nextAvailableId))
+                    {
+                        nextAvailableId++;
+                    }
+                    stableTrackId = nextAvailableId++;
+                }
+
+                workItems[i] = (fi, ext, stableTrackId, existing);
+            }
+
+            // Pre-index cover cache folder in memory once (avoids thousands of File.Exists calls)
+            var knownCoverFiles = new ConcurrentDictionary<string, byte>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                foreach (var coverFile in Directory.EnumerateFiles(cacheFolder))
+                {
+                    knownCoverFiles.TryAdd(Path.GetFileName(coverFile), 0);
+                }
+            }
+            catch { }
+
+            var coverWriteLocks = new ConcurrentDictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            var folderExternalCoverCache = new ConcurrentDictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            var results = new Track[total];
+
+            int parsedOrUpdatedCount = 0;
+            int processedCount = 0;
+            long lastReportTicks = 0;
+            long reportIntervalTicks = Stopwatch.Frequency / 14; // max ~14 UI progress ticks/sec
+            int maxParallelism = Math.Clamp(Environment.ProcessorCount, 4, 8);
 
             await Task.Run(() =>
             {
-                using var md5 = System.Security.Cryptography.MD5.Create();
-
-                for (int i = 0; i < files.Count; i++)
-                {
-                    var file = files[i];
-                    progress?.Report((i + 1, total, Path.GetFileName(file)));
-
-                    int stableTrackId;
-                    if (existingMap.TryGetValue(file, out var existingForId) &&
-                        existingForId.Id > 0 &&
-                        usedTrackIds.Add(existingForId.Id))
+                Parallel.For(
+                    0,
+                    total,
+                    new ParallelOptions { MaxDegreeOfParallelism = maxParallelism },
+                    () => MD5.Create(),
+                    (idx, state, md5) =>
                     {
-                        stableTrackId = existingForId.Id;
-                    }
-                    else
-                    {
-                        while (!usedTrackIds.Add(nextAvailableId))
+                        var (fi, extDot, stableTrackId, existing) = workItems[idx];
+                        string file = fi.FullName;
+                        long fileLen = fi.Length;
+                        long lastWriteTicks = fi.LastWriteTimeUtc.Ticks;
+
+                        // Fast incremental delta hit: file size + timestamp untouched -> skip TagLib completely
+                        if (existing != null &&
+                            existing.FileSize > 0 &&
+                            existing.FileSize == fileLen &&
+                            existing.LastWriteTimeUtcTicks == lastWriteTicks)
                         {
-                            nextAvailableId++;
-                        }
-                        stableTrackId = nextAvailableId++;
-                    }
-
-                    try
-                    {
-                        using var tfile = TagLib.File.Create(file);
-                        string albumName = string.IsNullOrWhiteSpace(tfile.Tag.Album) ? "Unknown Album" : tfile.Tag.Album.Trim();
-                        string trackArtist = Helpers.ArtistHelper.GetArtistsFromTag(tfile.Tag);
-                        string albumArtist = Helpers.ArtistHelper.GetAlbumArtistsFromFile(tfile);
-
-                        string artistNameForCover = !string.IsNullOrWhiteSpace(albumArtist)
-                            ? albumArtist
-                            : trackArtist;
-
-                        // Create unique case-sensitive hash based on artist and album to avoid cover collision
-                        string safeKey = $"{artistNameForCover.Trim()}_{albumName}";
-                        byte[] hashBytes = md5.ComputeHash(System.Text.Encoding.UTF8.GetBytes(safeKey));
-                        string hashFileName = Convert.ToHexString(hashBytes).ToLowerInvariant();
-                        string? coverPath = Path.Combine(cacheFolder, $"{hashFileName}.jpg");
-
-                        if (!File.Exists(coverPath) && tfile.Tag.Pictures.Length > 0)
-                        {
-                            try
+                            bool coverStillOk = string.IsNullOrEmpty(existing.CoverImagePath);
+                            if (!coverStillOk)
                             {
-                                var pic = tfile.Tag.Pictures[0];
-                                byte[] dispBytes = Helpers.ImageHelper.EnsureDisplayableBytes(pic.Data.Data);
-                                File.WriteAllBytes(coverPath, dispBytes);
+                                string covFileName = Path.GetFileName(existing.CoverImagePath!);
+                                coverStillOk = knownCoverFiles.ContainsKey(covFileName) || File.Exists(existing.CoverImagePath);
                             }
-                            catch { }
-                        }
 
-                        if (!File.Exists(coverPath))
-                        {
-                            coverPath = Helpers.ImageHelper.FindCoverInDirectory(file);
-                        }
-
-                        int playCount = 0;
-                        DateTime? lastPlayed = null;
-                        DateTime dateAdded = DateTime.Now;
-                        string? cachedFormat = null;
-                        int cachedBits = 0;
-                        int cachedBitrate = 0;
-                        double? cachedBaseDb = null;
-                        double cachedBpm = 0;
-                        string cachedCamelotKey = string.Empty;
-                        string? cachedReleaseType = null;
-
-                        if (existingMap.TryGetValue(file, out var oldTrack))
-                        {
-                            playCount = oldTrack.PlayCount;
-                            lastPlayed = oldTrack.LastPlayed;
-                            dateAdded = oldTrack.DateAdded;
-                            cachedFormat = oldTrack.AudioFormat;
-                            cachedBits = oldTrack.BitsPerSample;
-                            cachedBitrate = oldTrack.Bitrate;
-                            cachedBaseDb = oldTrack.BaseDecibels;
-                            cachedBpm = oldTrack.Bpm;
-                            cachedCamelotKey = oldTrack.CamelotKey;
-                            cachedReleaseType = oldTrack.ReleaseType;
-                        }
-
-                        var (tagBpm, tagCamelot) = Helpers.HarmonicAnalysisHelper.ExtractHarmonicMetadataFromTag(tfile);
-                        double finalBpm = tagBpm > 0 ? tagBpm : cachedBpm;
-                        string finalCamelot = !string.IsNullOrEmpty(tagCamelot) ? tagCamelot : cachedCamelotKey;
-                        bool hasUnembedded = (finalBpm > 0 && tagBpm <= 0) || (!string.IsNullOrEmpty(finalCamelot) && string.IsNullOrEmpty(tagCamelot));
-
-                        string tagReleaseType = Helpers.ReleaseTypeHelper.GetReleaseTypeFromTag(tfile);
-                        string finalReleaseType = !string.IsNullOrEmpty(tagReleaseType)
-                            ? tagReleaseType
-                            : (!string.IsNullOrEmpty(cachedReleaseType)
-                                ? cachedReleaseType
-                                : Helpers.ReleaseTypeHelper.DetectReleaseType(albumName, 0, null));
-
-                        string ext = string.IsNullOrEmpty(cachedFormat) 
-                            ? Path.GetExtension(file).TrimStart('.').ToUpperInvariant() 
-                            : cachedFormat;
-
-                        int bitrate = cachedBitrate > 0 ? cachedBitrate : tfile.Properties.AudioBitrate;
-                        if (bitrate <= 0 && tfile.Properties.Duration.TotalSeconds > 0)
-                        {
-                            try
+                            if (coverStillOk)
                             {
-                                long fileLen = new FileInfo(file).Length;
-                                bitrate = (int)Math.Round((fileLen * 8.0) / (tfile.Properties.Duration.TotalSeconds * 1000.0));
-                            }
-                            catch { }
-                        }
-
-                        int bits = cachedBits > 0 ? cachedBits : (tfile.Properties.BitsPerSample > 0 ? tfile.Properties.BitsPerSample : 16);
-
-                        double? baseDb = cachedBaseDb;
-                        if (!baseDb.HasValue)
-                        {
-                            if (!double.IsNaN(tfile.Tag.ReplayGainTrackGain))
-                            {
-                                baseDb = tfile.Tag.ReplayGainTrackGain;
-                            }
-                            else if (!double.IsNaN(tfile.Tag.ReplayGainAlbumGain))
-                            {
-                                baseDb = tfile.Tag.ReplayGainAlbumGain;
-                            }
-                            else if (!double.IsNaN(tfile.Tag.ReplayGainTrackPeak) && tfile.Tag.ReplayGainTrackPeak > 0)
-                            {
-                                baseDb = 20.0 * Math.Log10(tfile.Tag.ReplayGainTrackPeak);
-                            }
-                            else
-                            {
-                                baseDb = 0.0;
+                                results[idx] = existing;
+                                Interlocked.Increment(ref processedCount);
+                                return md5;
                             }
                         }
 
-                        var track = new Track
+                        Interlocked.Increment(ref parsedOrUpdatedCount);
+                        int curDone = Interlocked.Increment(ref processedCount);
+                        if (progress != null)
                         {
-                            Id = stableTrackId,
-                            FilePath = file,
-                            Title = string.IsNullOrWhiteSpace(tfile.Tag.Title) ? Path.GetFileNameWithoutExtension(file) : tfile.Tag.Title,
-                            Artist = trackArtist,
-                            AlbumArtist = albumArtist,
-                            Album = albumName,
-                            Genre = string.IsNullOrWhiteSpace(tfile.Tag.FirstGenre) ? "Unknown Genre" : tfile.Tag.FirstGenre,
-                            Duration = tfile.Properties.Duration,
-                            TrackNumber = (int)tfile.Tag.Track,
-                            Disc = Helpers.DiscMetadataHelper.GetDiscFromTag(tfile),
-                            Year = (int)tfile.Tag.Year,
-                            DateAdded = dateAdded,
-                            CoverImagePath = coverPath,
-                            PlayCount = playCount,
-                            LastPlayed = lastPlayed,
-                            AudioFormat = ext,
-                            BitsPerSample = bits,
-                            Bitrate = bitrate,
-                            BaseDecibels = baseDb,
-                            Bpm = finalBpm,
-                            CamelotKey = finalCamelot,
-                            ReleaseType = finalReleaseType,
-                            HasUnembeddedMetadata = hasUnembedded
-                        };
-                        tracks.Add(track);
-                    }
-                    catch
-                    {
-                        // Fallback for files without metadata
+                            long nowTicks = Stopwatch.GetTimestamp();
+                            long prevTicks = Volatile.Read(ref lastReportTicks);
+                            if (nowTicks - prevTicks >= reportIntervalTicks &&
+                                Interlocked.CompareExchange(ref lastReportTicks, nowTicks, prevTicks) == prevTicks)
+                            {
+                                progress.Report((curDone, total, fi.Name));
+                            }
+                        }
+
                         try
                         {
-                            int playCount = 0;
-                            DateTime? lastPlayed = null;
-                            if (existingMap.TryGetValue(file, out var oldTrack))
+                            using var tfile = TagLib.File.Create(file);
+                            string albumName = string.IsNullOrWhiteSpace(tfile.Tag.Album) ? "Unknown Album" : tfile.Tag.Album.Trim();
+                            string trackArtist = Helpers.ArtistHelper.GetArtistsFromTag(tfile.Tag);
+                            string albumArtist = Helpers.ArtistHelper.GetAlbumArtistsFromFile(tfile);
+
+                            string artistNameForCover = !string.IsNullOrWhiteSpace(albumArtist)
+                                ? albumArtist
+                                : trackArtist;
+
+                            // Unique case-sensitive hash based on artist and album to avoid cover collision
+                            string safeKey = $"{artistNameForCover.Trim()}_{albumName}";
+                            byte[] hashBytes = md5.ComputeHash(Encoding.UTF8.GetBytes(safeKey));
+                            string hashFileName = Convert.ToHexString(hashBytes).ToLowerInvariant();
+                            string jpgName = $"{hashFileName}.jpg";
+                            string coverPath = Path.Combine(cacheFolder, jpgName);
+                            bool hasCover = knownCoverFiles.ContainsKey(jpgName);
+
+                            if (!hasCover && tfile.Tag.Pictures.Length > 0)
                             {
-                                playCount = oldTrack.PlayCount;
-                                lastPlayed = oldTrack.LastPlayed;
+                                var covLock = coverWriteLocks.GetOrAdd(jpgName, static _ => new object());
+                                lock (covLock)
+                                {
+                                    if (!knownCoverFiles.ContainsKey(jpgName))
+                                    {
+                                        try
+                                        {
+                                            var pic = tfile.Tag.Pictures[0];
+                                            byte[] dispBytes = Helpers.ImageHelper.EnsureDisplayableBytes(pic.Data.Data);
+                                            if (dispBytes != null && dispBytes.Length > 0)
+                                            {
+                                                File.WriteAllBytes(coverPath, dispBytes);
+                                                knownCoverFiles.TryAdd(jpgName, 0);
+                                                hasCover = true;
+                                            }
+                                        }
+                                        catch { }
+                                    }
+                                    else
+                                    {
+                                        hasCover = true;
+                                    }
+                                }
                             }
 
-                            tracks.Add(new Track
+                            string? resolvedCoverPath = hasCover ? coverPath : null;
+                            if (resolvedCoverPath == null)
+                            {
+                                string dir = fi.DirectoryName ?? string.Empty;
+                                resolvedCoverPath = folderExternalCoverCache.GetOrAdd(dir, _ => Helpers.ImageHelper.FindCoverInDirectory(file));
+                            }
+
+                            int playCount = existing?.PlayCount ?? 0;
+                            DateTime? lastPlayed = existing?.LastPlayed;
+                            DateTime dateAdded = existing?.DateAdded ?? DateTime.Now;
+                            string? cachedFormat = existing?.AudioFormat;
+                            int cachedBits = existing?.BitsPerSample ?? 0;
+                            int cachedBitrate = existing?.Bitrate ?? 0;
+                            double? cachedBaseDb = existing?.BaseDecibels;
+                            double cachedBpm = existing?.Bpm ?? 0;
+                            string cachedCamelotKey = existing?.CamelotKey ?? string.Empty;
+                            string? cachedReleaseType = existing?.ReleaseType;
+
+                            var (tagBpm, tagCamelot) = Helpers.HarmonicAnalysisHelper.ExtractHarmonicMetadataFromTag(tfile);
+                            double finalBpm = tagBpm > 0 ? tagBpm : cachedBpm;
+                            string finalCamelot = !string.IsNullOrEmpty(tagCamelot) ? tagCamelot : cachedCamelotKey;
+                            bool hasUnembedded = (finalBpm > 0 && tagBpm <= 0) || (!string.IsNullOrEmpty(finalCamelot) && string.IsNullOrEmpty(tagCamelot));
+
+                            string tagReleaseType = Helpers.ReleaseTypeHelper.GetReleaseTypeFromTag(tfile);
+                            string finalReleaseType = !string.IsNullOrEmpty(tagReleaseType)
+                                ? tagReleaseType
+                                : (!string.IsNullOrEmpty(cachedReleaseType)
+                                    ? cachedReleaseType
+                                    : Helpers.ReleaseTypeHelper.DetectReleaseType(albumName, 0, null));
+
+                            string ext = string.IsNullOrEmpty(cachedFormat)
+                                ? extDot.TrimStart('.').ToUpperInvariant()
+                                : cachedFormat;
+
+                            int bitrate = cachedBitrate > 0 ? cachedBitrate : tfile.Properties.AudioBitrate;
+                            if (bitrate <= 0 && tfile.Properties.Duration.TotalSeconds > 0)
+                            {
+                                bitrate = (int)Math.Round((fileLen * 8.0) / (tfile.Properties.Duration.TotalSeconds * 1000.0));
+                            }
+
+                            int bits = cachedBits > 0 ? cachedBits : (tfile.Properties.BitsPerSample > 0 ? tfile.Properties.BitsPerSample : 16);
+
+                            double? baseDb = cachedBaseDb;
+                            if (!baseDb.HasValue)
+                            {
+                                if (!double.IsNaN(tfile.Tag.ReplayGainTrackGain))
+                                    baseDb = tfile.Tag.ReplayGainTrackGain;
+                                else if (!double.IsNaN(tfile.Tag.ReplayGainAlbumGain))
+                                    baseDb = tfile.Tag.ReplayGainAlbumGain;
+                                else if (!double.IsNaN(tfile.Tag.ReplayGainTrackPeak) && tfile.Tag.ReplayGainTrackPeak > 0)
+                                    baseDb = 20.0 * Math.Log10(tfile.Tag.ReplayGainTrackPeak);
+                                else
+                                    baseDb = 0.0;
+                            }
+
+                            results[idx] = new Track
+                            {
+                                Id = stableTrackId,
+                                FilePath = file,
+                                Title = string.IsNullOrWhiteSpace(tfile.Tag.Title) ? Path.GetFileNameWithoutExtension(file) : tfile.Tag.Title,
+                                Artist = trackArtist,
+                                AlbumArtist = albumArtist,
+                                Album = albumName,
+                                Genre = string.IsNullOrWhiteSpace(tfile.Tag.FirstGenre) ? "Unknown Genre" : tfile.Tag.FirstGenre,
+                                Duration = tfile.Properties.Duration,
+                                TrackNumber = (int)tfile.Tag.Track,
+                                Disc = Helpers.DiscMetadataHelper.GetDiscFromTag(tfile),
+                                Year = (int)tfile.Tag.Year,
+                                DateAdded = dateAdded,
+                                CoverImagePath = resolvedCoverPath,
+                                PlayCount = playCount,
+                                LastPlayed = lastPlayed,
+                                AudioFormat = ext,
+                                BitsPerSample = bits,
+                                Bitrate = bitrate,
+                                BaseDecibels = baseDb,
+                                FileSize = fileLen,
+                                LastWriteTimeUtcTicks = lastWriteTicks,
+                                Bpm = finalBpm,
+                                CamelotKey = finalCamelot,
+                                ReleaseType = finalReleaseType,
+                                HasUnembeddedMetadata = hasUnembedded
+                            };
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.WriteLine($"[LibraryService] Metadata parse failed for '{fi.Name}': {ex.Message}");
+                            results[idx] = new Track
                             {
                                 Id = stableTrackId,
                                 FilePath = file,
@@ -243,19 +339,33 @@ namespace KakiEQ_WinUI.Services.Data
                                 Genre = "Unknown Genre",
                                 ReleaseType = Helpers.ReleaseTypeHelper.TypeAlbum,
                                 Duration = TimeSpan.Zero,
-                                DateAdded = DateTime.Now,
+                                DateAdded = existing?.DateAdded ?? DateTime.Now,
                                 CoverImagePath = null,
-                                PlayCount = playCount,
-                                LastPlayed = lastPlayed
-                            });
+                                PlayCount = existing?.PlayCount ?? 0,
+                                LastPlayed = existing?.LastPlayed,
+                                FileSize = fileLen,
+                                LastWriteTimeUtcTicks = lastWriteTicks
+                            };
                         }
-                        catch { }
-                    }
-                }
+
+                        return md5;
+                    },
+                    md5 => md5.Dispose());
             });
 
-            await _dbService.InsertTracksAsync(tracks);
-            return tracks.Count;
+            bool countChanged = results.Length != existingTracks.Count;
+            bool hasChanges = parsedOrUpdatedCount > 0 || countChanged;
+
+            if (hasChanges)
+            {
+                if (parsedOrUpdatedCount > 0)
+                {
+                    progress?.Report((total, total, "Guardando biblioteca..."));
+                }
+                await _dbService.InsertTracksAsync(results);
+            }
+
+            return (results.Length, hasChanges);
         }
     }
 }

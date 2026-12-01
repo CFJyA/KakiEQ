@@ -1000,8 +1000,8 @@ namespace KakiEQ_WinUI.ViewModels
         }
 
         // --- Playlists & Queue ---
-        private ObservableCollection<Playlist> _globalPlaylists = new();
-        public ObservableCollection<Playlist> GlobalPlaylists
+        private BulkObservableCollection<Playlist> _globalPlaylists = new();
+        public BulkObservableCollection<Playlist> GlobalPlaylists
         {
             get => _globalPlaylists;
             set { _globalPlaylists = value; OnPropertyChanged(); }
@@ -1288,7 +1288,7 @@ namespace KakiEQ_WinUI.ViewModels
                     {
                         await UpdateLikeStateAsync();
                     }
-                    await LoadGlobalPlaylistsAsync();
+                    await SyncPlaylistStatsAsync("Yollotl");
                 }
             });
 
@@ -1324,7 +1324,7 @@ namespace KakiEQ_WinUI.ViewModels
                 if (param is (Playlist playlist, Track track))
                 {
                     await _dbService.AddTrackToPlaylistAsync(playlist.Name, track);
-                    await LoadGlobalPlaylistsAsync();
+                    await SyncPlaylistStatsAsync(playlist.Name);
                 }
             });
 
@@ -1334,9 +1334,10 @@ namespace KakiEQ_WinUI.ViewModels
             RefreshNavBrushes();
             _ = LoadGlobalPlaylistsAsync();
 
-            // Pre-warm secondary ViewModels at low priority so first navigation is 0ms
-            _dispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            // Pre-warm shared track cache once before secondary ViewModels initialize
+            _dispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, async () =>
             {
+                await _dbService.GetAllTracksAsync();
                 _ = MultiOutputVm;
                 _ = EqualizerVm;
                 _ = LibraryVm;
@@ -1361,7 +1362,6 @@ namespace KakiEQ_WinUI.ViewModels
             {
                 var allTracks = await _dbService.GetAllTracksAsync();
                 HarmonicAnalysisHelper.EnqueueTracksForAnalysis(allTracks, _dbService, _dispatcherQueue);
-                KaraokeService.EnqueueTracksForPreload(allTracks);
             });
         }
 
@@ -1417,11 +1417,70 @@ namespace KakiEQ_WinUI.ViewModels
             var playlists = await _dbService.GetAllPlaylistsAsync();
             _dispatcherQueue.TryEnqueue(() =>
             {
-                GlobalPlaylists.Clear();
-                foreach (var p in playlists.Where(x => !x.IsCreateCard))
+                GlobalPlaylists.ReplaceAll(playlists.Where(x => !x.IsCreateCard));
+            });
+        }
+
+        public void NotifyPlaylistCreated(Playlist newPlaylist)
+        {
+            if (newPlaylist == null || newPlaylist.IsCreateCard) return;
+            _dispatcherQueue.TryEnqueue(() =>
+            {
+                if (!GlobalPlaylists.Any(p => p.Id == newPlaylist.Id))
                 {
-                    GlobalPlaylists.Add(p);
+                    GlobalPlaylists.Insert(0, newPlaylist);
                 }
+                _playlistsVm?.InsertPlaylistInstant(newPlaylist);
+            });
+        }
+
+        public void NotifyPlaylistUpdated(Playlist updated)
+        {
+            if (updated == null || updated.IsCreateCard) return;
+            _dispatcherQueue.TryEnqueue(() =>
+            {
+                var gp = GlobalPlaylists.FirstOrDefault(p => p.Id == updated.Id || p.Name.Equals(updated.Name, StringComparison.OrdinalIgnoreCase));
+                if (gp != null && !ReferenceEquals(gp, updated))
+                {
+                    gp.Name = updated.Name;
+                    gp.Description = updated.Description;
+                    gp.CoverImagePath = updated.CoverImagePath;
+                    gp.TrackCount = updated.TrackCount;
+                }
+                _playlistsVm?.UpdatePlaylistInstant(updated);
+            });
+        }
+
+        public void NotifyPlaylistDeleted(int playlistId)
+        {
+            _dispatcherQueue.TryEnqueue(() =>
+            {
+                var gp = GlobalPlaylists.FirstOrDefault(p => p.Id == playlistId);
+                if (gp != null) GlobalPlaylists.Remove(gp);
+                _playlistsVm?.RemovePlaylistInstant(playlistId);
+            });
+        }
+
+        public async Task SyncPlaylistStatsAsync(string playlistName)
+        {
+            if (string.IsNullOrWhiteSpace(playlistName)) return;
+            var playlists = await _dbService.GetAllPlaylistsAsync();
+            var match = playlists.FirstOrDefault(p => p.Name.Equals(playlistName, StringComparison.OrdinalIgnoreCase));
+            if (match == null) return;
+
+            _dispatcherQueue.TryEnqueue(() =>
+            {
+                var gp = GlobalPlaylists.FirstOrDefault(p => p.Id == match.Id || p.Name.Equals(match.Name, StringComparison.OrdinalIgnoreCase));
+                if (gp != null)
+                {
+                    gp.TrackCount = match.TrackCount;
+                    gp.CoverImagePath = match.CoverImagePath;
+                }
+                else
+                {
+                    GlobalPlaylists.Insert(0, match);
+                }
+                _playlistsVm?.UpdatePlaylistStatsInstant(match.Name, match.TrackCount, match.CoverImagePath);
             });
         }
 
@@ -1651,13 +1710,19 @@ namespace KakiEQ_WinUI.ViewModels
                 _homeVm?.OnTrackPlayedRealtime(track);
             }
 
-            // Proactively prioritize current track & upcoming track for instant Karaoke + zero-delay Crossfade
-            KaraokeService.PrioritizeTrack(track);
+            // Proactively prioritize next Karaoke separation only when Karaoke Mode is active,
+            // while always pre-warming audio normalization/ramp profile for instant Crossfade.
+            if (IsKaraokeActive)
+            {
+                KaraokeService.PrioritizeTrack(track);
+                if (CurrentQueue != null && CurrentQueueIndex >= 0 && CurrentQueueIndex + 1 < CurrentQueue.Count)
+                {
+                    KaraokeService.PrioritizeTrack(CurrentQueue[CurrentQueueIndex + 1]);
+                }
+            }
             if (CurrentQueue != null && CurrentQueueIndex >= 0 && CurrentQueueIndex + 1 < CurrentQueue.Count)
             {
-                var upcoming = CurrentQueue[CurrentQueueIndex + 1];
-                KaraokeService.PrioritizeTrack(upcoming);
-                _audioEngine.PrewarmTrackAudioProfile(upcoming.FilePath);
+                _audioEngine.PrewarmTrackAudioProfile(CurrentQueue[CurrentQueueIndex + 1].FilePath);
             }
         }
 
@@ -1889,35 +1954,48 @@ namespace KakiEQ_WinUI.ViewModels
 
         public async Task ScanLibraryFolderAsync(string folderPath)
         {
-            IsScanning = true;
-            ScanStatusText = "Buscando canciones...";
+            bool hadExistingLibrary = (await _dbService.GetAllTracksAsync()).Count > 0;
+            if (!hadExistingLibrary)
+            {
+                IsScanning = true;
+                ScanStatusText = "Buscando canciones...";
+            }
 
             var progress = new Progress<(int current, int total, string file)>(p =>
             {
-                ScanStatusText = $"Indexando ({p.current}/{p.total}): {p.file}";
+                if (!IsScanning) IsScanning = true;
+                ScanStatusText = string.IsNullOrEmpty(p.file)
+                    ? $"Finalizando ({p.total} canciones)..."
+                    : $"Indexando ({p.current}/{p.total}): {p.file}";
             });
 
-            await _libService.ScanFolderAsync(folderPath, progress);
+            var (_, hasChanges) = await _libService.ScanFolderWithStatusAsync(folderPath, progress);
 
             var settings = _settingsService.LoadSettings();
-            settings.MusicFolderPath = folderPath;
-            _settingsService.SaveSettings(settings);
+            if (!string.Equals(settings.MusicFolderPath, folderPath, StringComparison.OrdinalIgnoreCase))
+            {
+                settings.MusicFolderPath = folderPath;
+                _settingsService.SaveSettings(settings);
+            }
 
             IsScanning = false;
             ScanStatusText = string.Empty;
 
-            await LoadGlobalPlaylistsAsync();
-            if (_libraryVm != null) await _libraryVm.LoadLibraryAsync();
-            if (_homeVm != null) await _homeVm.LoadSuggestionsAsync();
-            if (_albumsVm != null) await _albumsVm.LoadAlbumsAsync();
-            if (_artistsVm != null) await _artistsVm.LoadArtistsAsync();
-            if (_playlistsVm != null) await _playlistsVm.LoadPlaylistsAsync();
+            if (hasChanges)
+            {
+                var refreshTasks = new List<Task> { LoadGlobalPlaylistsAsync() };
+                if (_libraryVm != null) refreshTasks.Add(_libraryVm.LoadLibraryAsync());
+                if (_homeVm != null) refreshTasks.Add(_homeVm.LoadSuggestionsAsync());
+                if (_albumsVm != null) refreshTasks.Add(_albumsVm.LoadAlbumsAsync());
+                if (_artistsVm != null) refreshTasks.Add(_artistsVm.LoadArtistsAsync());
+                if (_playlistsVm != null) refreshTasks.Add(_playlistsVm.LoadPlaylistsAsync());
+                await Task.WhenAll(refreshTasks);
+            }
 
             _ = Task.Run(async () =>
             {
                 var allTracks = await _dbService.GetAllTracksAsync();
                 HarmonicAnalysisHelper.EnqueueTracksForAnalysis(allTracks, _dbService, _dispatcherQueue);
-                KaraokeService.EnqueueTracksForPreload(allTracks);
             });
         }
 

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -60,18 +61,49 @@ namespace KakiEQ_WinUI.Helpers
                 Icon = new FontIcon { Glyph = "\uE93C" }
             };
 
-            if (MainViewModel.Instance?.GlobalPlaylists != null)
+            var playlists = MainViewModel.Instance?.GlobalPlaylists?
+                .Where(p => !p.IsCreateCard && !p.Name.Equals("Yollotl", StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (playlists != null && playlists.Count > 0)
             {
-                foreach (var pl in MainViewModel.Instance.GlobalPlaylists)
+                foreach (var pl in playlists)
                 {
                     var plItem = new MenuFlyoutItem { Text = pl.Name };
+                    string targetName = pl.Name;
                     plItem.Click += async (s, args) =>
                     {
-                        await MainViewModel.Instance.DbService.AddTrackToPlaylistAsync(pl.Name, track);
-                        await MainViewModel.Instance.LoadGlobalPlaylistsAsync();
+                        try
+                        {
+                            var vm = MainViewModel.Instance;
+                            if (vm != null)
+                            {
+                                await vm.DbService.AddTrackToPlaylistAsync(targetName, track);
+                                await vm.SyncPlaylistStatsAsync(targetName);
+                                MainWindow.Instance?.ShowToast($"\"{track.Title}\" añadida a {targetName}");
+                            }
+                        }
+                        catch { }
                     };
                     playlistSubItem.Items.Add(plItem);
                 }
+            }
+            else
+            {
+                var createPlItem = new MenuFlyoutItem
+                {
+                    Text = "Nueva Playlist...",
+                    Icon = new FontIcon { Glyph = "\uE710" }
+                };
+                createPlItem.Click += async (s, args) =>
+                {
+                    var xamlRoot = MainWindow.Instance?.Content?.XamlRoot;
+                    if (xamlRoot != null)
+                    {
+                        await PlaylistDialogHelper.ShowCreatePlaylistDialogAsync(xamlRoot, track);
+                    }
+                };
+                playlistSubItem.Items.Add(createPlItem);
             }
             flyout.Items.Add(playlistSubItem);
 

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Linq;
 using System.Threading.Tasks;
+using KakiEQ_WinUI.Helpers;
 using KakiEQ_WinUI.Models;
 using KakiEQ_WinUI.Services.Data;
 
@@ -14,7 +15,7 @@ namespace KakiEQ_WinUI.ViewModels
         private readonly List<ArtistItem> _allArtists = new();
         private string _searchQuery = string.Empty;
 
-        public ObservableCollection<ArtistItem> Artists { get; } = new();
+        public BulkObservableCollection<ArtistItem> Artists { get; } = new();
 
         public string SearchQuery
         {
@@ -98,11 +99,7 @@ namespace KakiEQ_WinUI.ViewModels
                 ? _allArtists
                 : _allArtists.Where(a => a.Name != null && a.Name.ToLowerInvariant().Contains(query)).ToList();
 
-            Artists.Clear();
-            foreach (var artist in filtered)
-            {
-                Artists.Add(artist);
-            }
+            Artists.ReplaceAll(filtered);
             OnPropertyChanged(nameof(TotalArtistsCountFormatted));
         }
 

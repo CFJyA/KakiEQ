@@ -159,7 +159,7 @@ namespace KakiEQ_WinUI.ViewModels
                     await LoadPlaylistDetailsAsync();
                     if (MainViewModel.Instance != null)
                     {
-                        await MainViewModel.Instance.LoadGlobalPlaylistsAsync();
+                        await MainViewModel.Instance.SyncPlaylistStatsAsync(CurrentPlaylist.Name);
                     }
                 }
             });
@@ -167,12 +167,9 @@ namespace KakiEQ_WinUI.ViewModels
             DeletePlaylistCommand = new RelayCommand(async () =>
             {
                 if (!CanDelete) return;
+                MainViewModel.Instance?.NotifyPlaylistDeleted(CurrentPlaylist.Id);
                 await _dbService.DeletePlaylistAsync(CurrentPlaylist.Id);
-                if (MainViewModel.Instance != null)
-                {
-                    await MainViewModel.Instance.LoadGlobalPlaylistsAsync();
-                    MainViewModel.Instance.NavigateToPlaylists();
-                }
+                MainViewModel.Instance?.NavigateToPlaylists();
             });
 
             SortCustomCommand = new RelayCommand(() =>

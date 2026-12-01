@@ -16,7 +16,7 @@ namespace KakiEQ_WinUI.ViewModels
         private List<Track> _allTracksCache = new();
 
         public IReadOnlyList<Track> AllTracks => _allTracksCache;
-        public ObservableCollection<Track> FilteredTracks { get; } = new();
+        public BulkObservableCollection<Track> FilteredTracks { get; } = new();
 
         private string _searchQuery = string.Empty;
         public string SearchQuery
@@ -98,12 +98,7 @@ namespace KakiEQ_WinUI.ViewModels
 
             RunOnUIThread(() =>
             {
-                FilteredTracks.Clear();
-                foreach (var track in list)
-                {
-                    FilteredTracks.Add(track);
-                }
-                OnPropertyChanged(nameof(FilteredTracks));
+                FilteredTracks.ReplaceAll(list);
                 OnPropertyChanged(nameof(TotalTracksCount));
                 OnPropertyChanged(nameof(TotalTracksCountFormatted));
             });

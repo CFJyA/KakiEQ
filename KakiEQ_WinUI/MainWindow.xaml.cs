@@ -250,12 +250,23 @@ namespace KakiEQ_WinUI
                 {
                     if (ViewModel.IsSidebarExpanded)
                     {
-                        Helpers.FluidAnimationHelper.PlayPageEntranceAnimation(SidebarContainer);
+                        Helpers.FluidAnimationHelper.AnimateSidebarToggle(SidebarContainer, true);
                     }
+                }
+                else if (e.PropertyName == nameof(ViewModel.IsPlaying))
+                {
+                    Helpers.FluidAnimationHelper.AnimatePlayStatePulse(FloatingPlayFab, ViewModel.IsPlaying);
+                    Helpers.FluidAnimationHelper.AnimatePlayStatePulse(NowPlayingPlayFab, ViewModel.IsPlaying);
                 }
                 else if (e.PropertyName == nameof(ViewModel.CurrentTrack))
                 {
                     var track = ViewModel.CurrentTrack;
+                    Helpers.FluidAnimationHelper.AnimateCoverSwap(FloatingPlayerCoverBox);
+                    if (ViewModel.IsNowPlayingExpanded)
+                    {
+                        Helpers.FluidAnimationHelper.AnimateCoverSwap(NowPlayingCoverArtBox);
+                    }
+
                     if (track != null)
                     {
                         _trayService.UpdateTooltip($"Kaki EQ: {track.Title} - {track.Artist}");
@@ -456,21 +467,21 @@ namespace KakiEQ_WinUI
 
         private async Task CheckInitialMusicFolderAsync()
         {
-            await Task.Delay(500); // Give UI time to render
+            await Task.Delay(80); // Allow initial frame to present cleanly
 
             var settings = ViewModel.SettingsService.LoadSettings();
             if (string.IsNullOrEmpty(settings.MusicFolderPath) || !Directory.Exists(settings.MusicFolderPath))
             {
                 // Try default Windows Music folder first
                 string myMusic = Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
-                if (Directory.Exists(myMusic) && Directory.GetFiles(myMusic, "*.*", SearchOption.AllDirectories).Length > 0)
+                if (Directory.Exists(myMusic) && Directory.EnumerateFiles(myMusic, "*.*", SearchOption.AllDirectories).Any())
                 {
                     await ViewModel.ScanLibraryFolderAsync(myMusic);
                 }
             }
             else
             {
-                // Scan saved music folder in background
+                // Fast incremental delta sync in background
                 _ = ViewModel.ScanLibraryFolderAsync(settings.MusicFolderPath);
             }
         }
@@ -587,6 +598,7 @@ namespace KakiEQ_WinUI
                 _metadataWindow.Close();
             }
             _miniPlayerWindow?.Close();
+            Services.Audio.KaraokeService.Shutdown();
             Application.Current.Exit();
         }
 
@@ -822,10 +834,8 @@ namespace KakiEQ_WinUI
         {
             try
             {
-                var logoUri = new Uri(isLight 
-                    ? "ms-appx:///Assets/Kaki_Oficial_Negro.png" 
-                    : "ms-appx:///Assets/Kaki_Oficial_Blanco.png");
-                AppLogoImage.Source = new BitmapImage(logoUri);
+                AppLogoImage.Source = Helpers.AssetHelper.GetBitmap(
+                    isLight ? "Kaki_Oficial_Negro.png" : "Kaki_Oficial_Blanco.png");
             }
             catch (Exception ex)
             {
@@ -998,13 +1008,29 @@ namespace KakiEQ_WinUI
             catch { }
         }
 
+        private Border? _activeToastBorder;
+        private System.Threading.CancellationTokenSource? _toastCts;
+
         public async void ShowToast(string message, string glyph = "\uE73E")
         {
             try
             {
+                if (Content is not Grid rootGrid) return;
+
+                _toastCts?.Cancel();
+                _toastCts?.Dispose();
+                _toastCts = new System.Threading.CancellationTokenSource();
+                var ct = _toastCts.Token;
+
+                if (_activeToastBorder != null)
+                {
+                    rootGrid.Children.Remove(_activeToastBorder);
+                    _activeToastBorder = null;
+                }
+
                 var toastBorder = new Border
                 {
-                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(230, 30, 22, 42)),
+                    Background = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(240, 28, 20, 40)),
                     BorderBrush = new Microsoft.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(255, 187, 134, 252)),
                     BorderThickness = new Thickness(1, 1, 1, 1),
                     CornerRadius = new CornerRadius(16),
@@ -1031,20 +1057,25 @@ namespace KakiEQ_WinUI
                 });
                 toastBorder.Child = toastPanel;
 
-                // Add to the root grid
-                if (Content is Grid rootGrid)
-                {
-                    Grid.SetRowSpan(toastBorder, 2);
-                    Canvas.SetZIndex(toastBorder, 200);
-                    rootGrid.Children.Add(toastBorder);
+                Grid.SetRowSpan(toastBorder, 2);
+                Canvas.SetZIndex(toastBorder, 200);
+                _activeToastBorder = toastBorder;
+                rootGrid.Children.Add(toastBorder);
 
-                    // Animate in
-                    toastBorder.Opacity = 1;
-                    await Task.Delay(2500);
-                    toastBorder.Opacity = 0;
-                    await Task.Delay(300);
+                Helpers.FluidAnimationHelper.AnimateToastShow(toastBorder);
+                await Task.Delay(2600, ct);
+                await Helpers.FluidAnimationHelper.AnimateToastHideAsync(toastBorder, 190);
+                if (!ct.IsCancellationRequested)
+                {
                     rootGrid.Children.Remove(toastBorder);
+                    if (ReferenceEquals(_activeToastBorder, toastBorder))
+                    {
+                        _activeToastBorder = null;
+                    }
                 }
+            }
+            catch (OperationCanceledException)
+            {
             }
             catch (Exception ex)
             {

@@ -280,8 +280,14 @@ namespace KakiEQ_WinUI.Helpers
         private static readonly ConcurrentQueue<Track> AnalysisQueue = new();
         private static readonly ConcurrentDictionary<string, byte> QueuedPaths = new(StringComparer.OrdinalIgnoreCase);
         private static int _isWorkerRunning = 0;
+        private static volatile bool _pauseBackgroundAnalysis = false;
         private static DatabaseService? _activeDbService;
         private static DispatcherQueue? _uiDispatcher;
+
+        public static void SetBackgroundAnalysisPaused(bool paused)
+        {
+            _pauseBackgroundAnalysis = paused;
+        }
 
         /// <summary>
         /// Convierte cualquier notación de clave musical (ej. "Am", "A minor", "8A", "C Major")
@@ -1121,67 +1127,93 @@ namespace KakiEQ_WinUI.Helpers
 
             _ = Task.Run(async () =>
             {
-                var updatedBatch = new List<Track>();
+                var updatedBatch = new ConcurrentBag<Track>();
+                int batchCounter = 0;
+                var saveLock = new SemaphoreSlim(1, 1);
+                int workerCount = Math.Clamp(Environment.ProcessorCount / 4, 1, 2);
+
                 try
                 {
-                    while (AnalysisQueue.TryDequeue(out var track))
+                    var workers = Enumerable.Range(0, workerCount).Select(workerIdx => Task.Run(async () =>
                     {
-                        try
+                        while (AnalysisQueue.TryDequeue(out var track))
                         {
-                            if (track.Bpm <= 0 || string.IsNullOrWhiteSpace(track.CamelotKey))
+                            while (_pauseBackgroundAnalysis)
                             {
-                                var (bpm, camelot, hasUnembeddedDiff) = ComputeTrackHarmonicSync(track);
-                                if (bpm > 0 || !string.IsNullOrEmpty(camelot))
+                                await Task.Delay(200);
+                            }
+
+                            try
+                            {
+                                if (track.Bpm <= 0 || string.IsNullOrWhiteSpace(track.CamelotKey))
                                 {
-                                    var disp = _uiDispatcher;
-                                    if (disp != null)
+                                    var (bpm, camelot, hasUnembeddedDiff) = ComputeTrackHarmonicSync(track);
+                                    if (bpm > 0 || !string.IsNullOrEmpty(camelot))
                                     {
-                                        disp.TryEnqueue(DispatcherQueuePriority.Low, () =>
+                                        var disp = _uiDispatcher;
+                                        if (disp != null)
+                                        {
+                                            disp.TryEnqueue(DispatcherQueuePriority.Low, () =>
+                                            {
+                                                if (bpm > 0) track.Bpm = bpm;
+                                                if (!string.IsNullOrEmpty(camelot)) track.CamelotKey = camelot;
+                                                if (hasUnembeddedDiff) track.HasUnembeddedMetadata = true;
+                                                if (ViewModels.MainViewModel.Instance?.CurrentTrack == track)
+                                                {
+                                                    ViewModels.MainViewModel.Instance.UpdateCurrentTrackTechnicalInfo();
+                                                }
+                                            });
+                                        }
+                                        else
                                         {
                                             if (bpm > 0) track.Bpm = bpm;
                                             if (!string.IsNullOrEmpty(camelot)) track.CamelotKey = camelot;
                                             if (hasUnembeddedDiff) track.HasUnembeddedMetadata = true;
-                                            if (ViewModels.MainViewModel.Instance?.CurrentTrack == track)
-                                            {
-                                                ViewModels.MainViewModel.Instance.UpdateCurrentTrackTechnicalInfo();
-                                            }
-                                        });
-                                    }
-                                    else
-                                    {
-                                        if (bpm > 0) track.Bpm = bpm;
-                                        if (!string.IsNullOrEmpty(camelot)) track.CamelotKey = camelot;
-                                        if (hasUnembeddedDiff) track.HasUnembeddedMetadata = true;
-                                    }
+                                        }
 
-                                    updatedBatch.Add(track);
+                                        updatedBatch.Add(track);
+                                        if (Interlocked.Increment(ref batchCounter) >= 60 && _activeDbService != null)
+                                        {
+                                            if (await saveLock.WaitAsync(0))
+                                            {
+                                                try
+                                                {
+                                                    var toFlush = new List<Track>();
+                                                    while (updatedBatch.TryTake(out var item)) toFlush.Add(item);
+                                                    Interlocked.Exchange(ref batchCounter, 0);
+                                                    if (toFlush.Count > 0)
+                                                    {
+                                                        await _activeDbService.SaveHarmonicDataBatchAsync(toFlush);
+                                                    }
+                                                }
+                                                finally
+                                                {
+                                                    saveLock.Release();
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
+                            catch { }
+                            finally
+                            {
+                                QueuedPaths.TryRemove(track.FilePath, out _);
+                            }
                         }
-                        catch { }
-                        finally
-                        {
-                            QueuedPaths.TryRemove(track.FilePath, out _);
-                        }
+                    })).ToArray();
 
-                        // Persistir lotes periódicamente sin saturar disco
-                        if (updatedBatch.Count >= 30 && _activeDbService != null)
-                        {
-                            await _activeDbService.SaveHarmonicDataBatchAsync(updatedBatch);
-                            updatedBatch.Clear();
-                        }
+                    await Task.WhenAll(workers);
 
-                        await Task.Delay(10);
-                    }
-
-                    if (updatedBatch.Count > 0 && _activeDbService != null)
+                    var remaining = updatedBatch.ToList();
+                    if (remaining.Count > 0 && _activeDbService != null)
                     {
-                        await _activeDbService.SaveHarmonicDataBatchAsync(updatedBatch);
-                        updatedBatch.Clear();
+                        await _activeDbService.SaveHarmonicDataBatchAsync(remaining);
                     }
                 }
                 finally
                 {
+                    saveLock.Dispose();
                     Interlocked.Exchange(ref _isWorkerRunning, 0);
                     if (!AnalysisQueue.IsEmpty)
                     {

@@ -223,76 +223,155 @@ namespace KakiEQ_WinUI.Helpers
         private static readonly DependencyProperty IsCurrentlyHoveredProperty =
             DependencyProperty.RegisterAttached("IsCurrentlyHovered", typeof(bool), typeof(FluidAnimationHelper), new PropertyMetadata(false));
 
+        private static readonly DependencyProperty IsCurrentlyPressedProperty =
+            DependencyProperty.RegisterAttached("IsCurrentlyPressed", typeof(bool), typeof(FluidAnimationHelper), new PropertyMetadata(false));
+
+        private static readonly DependencyProperty IsHoverAttachedProperty =
+            DependencyProperty.RegisterAttached("IsHoverAttached", typeof(bool), typeof(FluidAnimationHelper), new PropertyMetadata(false));
+
+        private static readonly DependencyProperty AnimGenerationProperty =
+            DependencyProperty.RegisterAttached("AnimGeneration", typeof(int), typeof(FluidAnimationHelper), new PropertyMetadata(0));
+
         private static readonly DependencyProperty IsTranslationPreparedProperty =
             DependencyProperty.RegisterAttached("IsTranslationPrepared", typeof(bool), typeof(FluidAnimationHelper), new PropertyMetadata(false));
 
         private static readonly DependencyProperty CachedBorderRectProperty =
             DependencyProperty.RegisterAttached("CachedBorderRect", typeof(Rectangle), typeof(FluidAnimationHelper), new PropertyMetadata(null));
 
+        private static void EnsureTranslationPrepared(UIElement element)
+        {
+            if (!(bool)element.GetValue(IsTranslationPreparedProperty))
+            {
+                ElementCompositionPreview.SetIsTranslationEnabled(element, true);
+                element.SetValue(IsTranslationPreparedProperty, true);
+            }
+        }
+
+        private static int NextGeneration(DependencyObject element)
+        {
+            int next = (int)element.GetValue(AnimGenerationProperty) + 1;
+            element.SetValue(AnimGenerationProperty, next);
+            return next;
+        }
+
         private static void AttachHoverBehavior(FrameworkElement element, string mode)
         {
+            element.SetValue(HoverModeProperty, mode);
+            if ((bool)element.GetValue(IsHoverAttachedProperty))
+                return;
+
+            element.SetValue(IsHoverAttachedProperty, true);
+
+            void ApplyRestState()
+            {
+                string m = GetHoverMode(element) ?? "Button";
+                bool hovered = (bool)element.GetValue(IsCurrentlyHoveredProperty);
+                if (!hovered)
+                {
+                    AnimateTranslation(element, 0f, 0f, 150);
+                    if (m is "Fab" or "Icon")
+                    {
+                        AnimateScale(element, 1.0f, 150);
+                    }
+                    else
+                    {
+                        AnimateScale(element, 1.0f, 140);
+                    }
+                    HighlightUniformBorder(element, false);
+                    return;
+                }
+
+                if (m == "Card")
+                {
+                    AnimateTranslation(element, 0f, -2.5f, 150);
+                    AnimateScale(element, 1.0f, 140);
+                    HighlightUniformBorder(element, true);
+                }
+                else if (m == "Fab")
+                {
+                    AnimateTranslation(element, 0f, -1.5f, 130);
+                    AnimateScale(element, 1.06f, 150);
+                }
+                else if (m == "Icon")
+                {
+                    HighlightUniformBorder(element, true);
+                    AnimateScale(element, 1.07f, 130);
+                }
+                else if (m == "Nav")
+                {
+                    AnimateTranslation(element, 3.5f, 0f, 140);
+                    AnimateScale(element, 1.0f, 130);
+                }
+                else
+                {
+                    AnimateTranslation(element, 0f, -1.2f, 130);
+                    AnimateScale(element, 1.0f, 130);
+                    HighlightUniformBorder(element, true);
+                }
+            }
+
             element.PointerEntered += (s, e) =>
             {
+                string m = GetHoverMode(element) ?? "Button";
                 element.SetValue(IsCurrentlyHoveredProperty, true);
+                EnsureTranslationPrepared(element);
 
-                if (!(bool)element.GetValue(IsTranslationPreparedProperty))
+                if (m == "Icon" && element is Button btn && (btn.Background == null || (btn.Background is SolidColorBrush scb && scb.Color.A == 0)))
                 {
-                    ElementCompositionPreview.SetIsTranslationEnabled(element, true);
-                    element.SetValue(IsTranslationPreparedProperty, true);
+                    btn.Background = HoverIconBackgroundBrush;
+                }
+                else if (m == "Nav" && element is Button navBtn && navBtn.Background is SolidColorBrush bgBrush && bgBrush.Color.A == 0)
+                {
+                    navBtn.Background = HoverNavBackgroundBrush;
                 }
 
-                if (mode == "Card")
+                ApplyRestState();
+            };
+
+            element.PointerPressed += (s, e) =>
+            {
+                if (!e.GetCurrentPoint(element).Properties.IsLeftButtonPressed) return;
+                string m = GetHoverMode(element) ?? "Button";
+                element.SetValue(IsCurrentlyPressedProperty, true);
+                EnsureTranslationPrepared(element);
+
+                float pressedScale = m switch
                 {
-                    AnimateTranslation(element, 0f, -2.5f, 140);
-                    HighlightUniformBorder(element, true);
-                }
-                else if (mode == "Fab")
-                {
-                    AnimateTranslation(element, 0f, -1.5f, 120);
-                    AnimateScale(element, 1.05f, 140);
-                }
-                else if (mode == "Icon")
-                {
-                    HighlightUniformBorder(element, true);
-                    AnimateScale(element, 1.06f, 120);
-                    if (element is Button btn && (btn.Background == null || (btn.Background is SolidColorBrush scb && scb.Color.A == 0)))
-                    {
-                        btn.Background = HoverIconBackgroundBrush;
-                    }
-                }
-                else if (mode == "Nav")
-                {
-                    AnimateTranslation(element, 3f, 0f, 130);
-                    if (element is Button navBtn && navBtn.Background is SolidColorBrush bgBrush && bgBrush.Color.A == 0)
-                    {
-                        navBtn.Background = HoverNavBackgroundBrush;
-                    }
-                }
-                else // "Button"
-                {
-                    AnimateTranslation(element, 0f, -1f, 120);
-                    HighlightUniformBorder(element, true);
-                }
+                    "Fab" => 0.93f,
+                    "Icon" => 0.90f,
+                    "Card" => 0.985f,
+                    _ => 0.97f
+                };
+                AnimateScale(element, pressedScale, 80);
+            };
+
+            element.PointerReleased += (s, e) =>
+            {
+                if (!(bool)element.GetValue(IsCurrentlyPressedProperty)) return;
+                element.SetValue(IsCurrentlyPressedProperty, false);
+                ApplyRestState();
             };
 
             void ResetHoverState()
             {
+                element.SetValue(IsCurrentlyPressedProperty, false);
                 if (!(bool)element.GetValue(IsCurrentlyHoveredProperty))
+                {
+                    AnimateScale(element, 1.0f, 130);
                     return;
+                }
 
                 element.SetValue(IsCurrentlyHoveredProperty, false);
-                AnimateTranslation(element, 0f, 0f, 140);
-                if (mode is "Fab" or "Icon")
-                {
-                    AnimateScale(element, 1.0f, 140);
-                }
+                string m = GetHoverMode(element) ?? "Button";
+                AnimateTranslation(element, 0f, 0f, 150);
+                AnimateScale(element, 1.0f, 150);
                 HighlightUniformBorder(element, false);
 
-                if (mode == "Icon" && element is Button btn && ReferenceEquals(btn.Background, HoverIconBackgroundBrush))
+                if (m == "Icon" && element is Button btn && ReferenceEquals(btn.Background, HoverIconBackgroundBrush))
                 {
                     btn.Background = TransparentBrush;
                 }
-                else if (mode == "Nav" && element is Button navBtn && ReferenceEquals(navBtn.Background, HoverNavBackgroundBrush))
+                else if (m == "Nav" && element is Button navBtn && ReferenceEquals(navBtn.Background, HoverNavBackgroundBrush))
                 {
                     navBtn.Background = TransparentBrush;
                 }
@@ -489,7 +568,7 @@ namespace KakiEQ_WinUI.Helpers
         }
 
         /// <summary>
-        /// Runs a fast, modern fade + vertical glide animation when a Page is navigated to.
+        /// Runs a fast, modern fade + vertical glide + subtle scale animation when a Page is navigated to.
         /// </summary>
         public static void PlayPageEntranceAnimation(FrameworkElement? page)
         {
@@ -497,8 +576,47 @@ namespace KakiEQ_WinUI.Helpers
             try
             {
                 page.Opacity = 1.0;
-                ElementCompositionPreview.SetIsTranslationEnabled(page, true);
+                EnsureTranslationPrepared(page);
                 var visual = ElementCompositionPreview.GetElementVisual(page);
+                var compositor = visual.Compositor;
+
+                float w = (float)(page.ActualWidth > 0 ? page.ActualWidth : 900);
+                float h = (float)(page.ActualHeight > 0 ? page.ActualHeight : 600);
+                visual.CenterPoint = new Vector3(w * 0.5f, h * 0.35f, 0f);
+
+                var easing = compositor.CreateCubicBezierEasingFunction(
+                    new Vector2(0.16f, 1.0f),
+                    new Vector2(0.3f, 1.0f));
+
+                var transAnim = compositor.CreateVector3KeyFrameAnimation();
+                transAnim.InsertKeyFrame(0f, new Vector3(0f, 14f, 0f));
+                transAnim.InsertKeyFrame(1f, Vector3.Zero, easing);
+                transAnim.Duration = TimeSpan.FromMilliseconds(220);
+
+                var scaleAnim = compositor.CreateVector3KeyFrameAnimation();
+                scaleAnim.InsertKeyFrame(0f, new Vector3(0.986f, 0.986f, 1f));
+                scaleAnim.InsertKeyFrame(1f, Vector3.One, easing);
+                scaleAnim.Duration = TimeSpan.FromMilliseconds(220);
+
+                var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+                opacityAnim.InsertKeyFrame(0f, 0.0f);
+                opacityAnim.InsertKeyFrame(1f, 1.0f, easing);
+                opacityAnim.Duration = TimeSpan.FromMilliseconds(185);
+
+                visual.StartAnimation("Translation", transAnim);
+                visual.StartAnimation("Scale", scaleAnim);
+                visual.StartAnimation("Opacity", opacityAnim);
+            }
+            catch { }
+        }
+
+        public static void AnimateSidebarToggle(FrameworkElement? sidebar, bool isExpanded)
+        {
+            if (sidebar == null || !isExpanded) return;
+            try
+            {
+                EnsureTranslationPrepared(sidebar);
+                var visual = ElementCompositionPreview.GetElementVisual(sidebar);
                 var compositor = visual.Compositor;
 
                 var easing = compositor.CreateCubicBezierEasingFunction(
@@ -506,17 +624,189 @@ namespace KakiEQ_WinUI.Helpers
                     new Vector2(0.3f, 1.0f));
 
                 var transAnim = compositor.CreateVector3KeyFrameAnimation();
-                transAnim.InsertKeyFrame(0f, new Vector3(0f, 8f, 0f));
+                transAnim.InsertKeyFrame(0f, new Vector3(-16f, 0f, 0f));
                 transAnim.InsertKeyFrame(1f, Vector3.Zero, easing);
-                transAnim.Duration = TimeSpan.FromMilliseconds(160);
+                transAnim.Duration = TimeSpan.FromMilliseconds(210);
 
                 var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
-                opacityAnim.InsertKeyFrame(0f, 0.88f);
+                opacityAnim.InsertKeyFrame(0f, 0.4f);
                 opacityAnim.InsertKeyFrame(1f, 1.0f, easing);
-                opacityAnim.Duration = TimeSpan.FromMilliseconds(140);
+                opacityAnim.Duration = TimeSpan.FromMilliseconds(180);
 
                 visual.StartAnimation("Translation", transAnim);
                 visual.StartAnimation("Opacity", opacityAnim);
+            }
+            catch { }
+        }
+
+        public static void AnimateCoverSwap(FrameworkElement? coverContainer)
+        {
+            if (coverContainer == null) return;
+            try
+            {
+                EnsureTranslationPrepared(coverContainer);
+                var visual = ElementCompositionPreview.GetElementVisual(coverContainer);
+                var compositor = visual.Compositor;
+
+                float w = (float)(coverContainer.ActualWidth > 0 ? coverContainer.ActualWidth : 48);
+                float h = (float)(coverContainer.ActualHeight > 0 ? coverContainer.ActualHeight : 48);
+                visual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
+
+                var easing = compositor.CreateCubicBezierEasingFunction(
+                    new Vector2(0.18f, 1.15f),
+                    new Vector2(0.32f, 1.0f));
+
+                var scaleAnim = compositor.CreateVector3KeyFrameAnimation();
+                scaleAnim.InsertKeyFrame(0f, new Vector3(0.92f, 0.92f, 1f));
+                scaleAnim.InsertKeyFrame(1f, Vector3.One, easing);
+                scaleAnim.Duration = TimeSpan.FromMilliseconds(260);
+
+                var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+                opacityAnim.InsertKeyFrame(0f, 0.45f);
+                opacityAnim.InsertKeyFrame(1f, 1f, easing);
+                opacityAnim.Duration = TimeSpan.FromMilliseconds(210);
+
+                visual.StartAnimation("Scale", scaleAnim);
+                visual.StartAnimation("Opacity", opacityAnim);
+            }
+            catch { }
+        }
+
+        public static void AnimatePlayStatePulse(FrameworkElement? fabButton, bool isPlaying)
+        {
+            if (fabButton == null) return;
+            try
+            {
+                var visual = ElementCompositionPreview.GetElementVisual(fabButton);
+                var compositor = visual.Compositor;
+
+                float w = (float)(fabButton.ActualWidth > 0 ? fabButton.ActualWidth : 44);
+                float h = (float)(fabButton.ActualHeight > 0 ? fabButton.ActualHeight : 44);
+                visual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
+
+                var easing = compositor.CreateCubicBezierEasingFunction(
+                    new Vector2(0.16f, 1.0f),
+                    new Vector2(0.3f, 1.0f));
+
+                float peak = isPlaying ? 1.10f : 0.94f;
+                var pulseAnim = compositor.CreateVector3KeyFrameAnimation();
+                pulseAnim.InsertKeyFrame(0.0f, Vector3.One);
+                pulseAnim.InsertKeyFrame(0.42f, new Vector3(peak, peak, 1f), easing);
+                pulseAnim.InsertKeyFrame(1.0f, Vector3.One, easing);
+                pulseAnim.Duration = TimeSpan.FromMilliseconds(240);
+
+                visual.StartAnimation("Scale", pulseAnim);
+            }
+            catch { }
+        }
+
+        public static void AnimatePopIn(FrameworkElement? element)
+        {
+            if (element == null) return;
+            try
+            {
+                EnsureTranslationPrepared(element);
+                var visual = ElementCompositionPreview.GetElementVisual(element);
+                var compositor = visual.Compositor;
+
+                float w = (float)(element.ActualWidth > 0 ? element.ActualWidth : 160);
+                float h = (float)(element.ActualHeight > 0 ? element.ActualHeight : 160);
+                visual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
+
+                var easing = compositor.CreateCubicBezierEasingFunction(
+                    new Vector2(0.18f, 1.15f),
+                    new Vector2(0.32f, 1.0f));
+
+                var scaleAnim = compositor.CreateVector3KeyFrameAnimation();
+                scaleAnim.InsertKeyFrame(0f, new Vector3(0.88f, 0.88f, 1f));
+                scaleAnim.InsertKeyFrame(1f, Vector3.One, easing);
+                scaleAnim.Duration = TimeSpan.FromMilliseconds(260);
+
+                var transAnim = compositor.CreateVector3KeyFrameAnimation();
+                transAnim.InsertKeyFrame(0f, new Vector3(0f, 14f, 0f));
+                transAnim.InsertKeyFrame(1f, Vector3.Zero, easing);
+                transAnim.Duration = TimeSpan.FromMilliseconds(240);
+
+                var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+                opacityAnim.InsertKeyFrame(0f, 0f);
+                opacityAnim.InsertKeyFrame(1f, 1f, easing);
+                opacityAnim.Duration = TimeSpan.FromMilliseconds(200);
+
+                visual.StartAnimation("Scale", scaleAnim);
+                visual.StartAnimation("Translation", transAnim);
+                visual.StartAnimation("Opacity", opacityAnim);
+            }
+            catch { }
+        }
+
+        public static void AnimateToastShow(FrameworkElement? toast)
+        {
+            if (toast == null) return;
+            try
+            {
+                toast.Opacity = 1.0;
+                EnsureTranslationPrepared(toast);
+                var visual = ElementCompositionPreview.GetElementVisual(toast);
+                var compositor = visual.Compositor;
+
+                float w = (float)(toast.ActualWidth > 0 ? toast.ActualWidth : 240);
+                float h = (float)(toast.ActualHeight > 0 ? toast.ActualHeight : 44);
+                visual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
+
+                var springEase = compositor.CreateCubicBezierEasingFunction(
+                    new Vector2(0.18f, 1.18f),
+                    new Vector2(0.32f, 1.0f));
+
+                var transAnim = compositor.CreateVector3KeyFrameAnimation();
+                transAnim.InsertKeyFrame(0f, new Vector3(0f, 24f, 0f));
+                transAnim.InsertKeyFrame(1f, Vector3.Zero, springEase);
+                transAnim.Duration = TimeSpan.FromMilliseconds(240);
+
+                var scaleAnim = compositor.CreateVector3KeyFrameAnimation();
+                scaleAnim.InsertKeyFrame(0f, new Vector3(0.92f, 0.92f, 1f));
+                scaleAnim.InsertKeyFrame(1f, Vector3.One, springEase);
+                scaleAnim.Duration = TimeSpan.FromMilliseconds(240);
+
+                var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+                opacityAnim.InsertKeyFrame(0f, 0f);
+                opacityAnim.InsertKeyFrame(1f, 1f, springEase);
+                opacityAnim.Duration = TimeSpan.FromMilliseconds(180);
+
+                visual.StartAnimation("Translation", transAnim);
+                visual.StartAnimation("Scale", scaleAnim);
+                visual.StartAnimation("Opacity", opacityAnim);
+            }
+            catch
+            {
+                toast.Opacity = 1.0;
+            }
+        }
+
+        public static async System.Threading.Tasks.Task AnimateToastHideAsync(FrameworkElement? toast, int durationMs = 190)
+        {
+            if (toast == null) return;
+            try
+            {
+                EnsureTranslationPrepared(toast);
+                var visual = ElementCompositionPreview.GetElementVisual(toast);
+                var compositor = visual.Compositor;
+
+                var easeOut = compositor.CreateCubicBezierEasingFunction(
+                    new Vector2(0.32f, 0f),
+                    new Vector2(0.67f, 0f));
+
+                var transAnim = compositor.CreateVector3KeyFrameAnimation();
+                transAnim.InsertKeyFrame(1f, new Vector3(0f, 14f, 0f), easeOut);
+                transAnim.Duration = TimeSpan.FromMilliseconds(durationMs);
+
+                var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
+                opacityAnim.InsertKeyFrame(1f, 0f, easeOut);
+                opacityAnim.Duration = TimeSpan.FromMilliseconds(durationMs);
+
+                visual.StartAnimation("Translation", transAnim);
+                visual.StartAnimation("Opacity", opacityAnim);
+
+                await System.Threading.Tasks.Task.Delay(durationMs);
             }
             catch { }
         }
@@ -553,13 +843,18 @@ namespace KakiEQ_WinUI.Helpers
             if (overlay == null) return;
             try
             {
+                NextGeneration(overlay);
                 overlay.Visibility = Visibility.Visible;
                 overlay.IsHitTestVisible = true;
                 overlay.Opacity = 1.0;
 
-                ElementCompositionPreview.SetIsTranslationEnabled(overlay, true);
+                EnsureTranslationPrepared(overlay);
                 var visual = ElementCompositionPreview.GetElementVisual(overlay);
                 var compositor = visual.Compositor;
+
+                float w = (float)(overlay.ActualWidth > 0 ? overlay.ActualWidth : 1000);
+                float h = (float)(overlay.ActualHeight > 0 ? overlay.ActualHeight : 700);
+                visual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
 
                 var easing = compositor.CreateCubicBezierEasingFunction(
                     new Vector2(0.16f, 1.0f),
@@ -568,14 +863,20 @@ namespace KakiEQ_WinUI.Helpers
                 var transAnim = compositor.CreateVector3KeyFrameAnimation();
                 transAnim.InsertKeyFrame(0f, new Vector3(0f, 34f, 0f));
                 transAnim.InsertKeyFrame(1f, Vector3.Zero, easing);
-                transAnim.Duration = TimeSpan.FromMilliseconds(230);
+                transAnim.Duration = TimeSpan.FromMilliseconds(245);
+
+                var scaleAnim = compositor.CreateVector3KeyFrameAnimation();
+                scaleAnim.InsertKeyFrame(0f, new Vector3(0.975f, 0.975f, 1f));
+                scaleAnim.InsertKeyFrame(1f, Vector3.One, easing);
+                scaleAnim.Duration = TimeSpan.FromMilliseconds(245);
 
                 var opacityAnim = compositor.CreateScalarKeyFrameAnimation();
                 opacityAnim.InsertKeyFrame(0f, 0f);
                 opacityAnim.InsertKeyFrame(1f, 1f, easing);
-                opacityAnim.Duration = TimeSpan.FromMilliseconds(200);
+                opacityAnim.Duration = TimeSpan.FromMilliseconds(210);
 
                 visual.StartAnimation("Translation", transAnim);
+                visual.StartAnimation("Scale", scaleAnim);
                 visual.StartAnimation("Opacity", opacityAnim);
             }
             catch
@@ -592,8 +893,9 @@ namespace KakiEQ_WinUI.Helpers
 
             try
             {
+                int myGen = NextGeneration(overlay);
                 overlay.IsHitTestVisible = false;
-                ElementCompositionPreview.SetIsTranslationEnabled(overlay, true);
+                EnsureTranslationPrepared(overlay);
                 var visual = ElementCompositionPreview.GetElementVisual(overlay);
                 var compositor = visual.Compositor;
 
@@ -616,7 +918,7 @@ namespace KakiEQ_WinUI.Helpers
 
                 await System.Threading.Tasks.Task.Delay(durationMs);
 
-                if (!overlay.IsHitTestVisible)
+                if (myGen == (int)overlay.GetValue(AnimGenerationProperty) && !overlay.IsHitTestVisible)
                 {
                     overlay.Visibility = Visibility.Collapsed;
                     visual.StopAnimation("Translation");
@@ -638,7 +940,8 @@ namespace KakiEQ_WinUI.Helpers
             if (drawer == null) return;
             try
             {
-                ElementCompositionPreview.SetIsTranslationEnabled(drawer, true);
+                int myGen = NextGeneration(drawer);
+                EnsureTranslationPrepared(drawer);
                 var visual = ElementCompositionPreview.GetElementVisual(drawer);
                 var compositor = visual.Compositor;
 
@@ -689,7 +992,7 @@ namespace KakiEQ_WinUI.Helpers
 
                     await System.Threading.Tasks.Task.Delay(155);
 
-                    if (!drawer.IsHitTestVisible)
+                    if (myGen == (int)drawer.GetValue(AnimGenerationProperty) && !drawer.IsHitTestVisible)
                     {
                         drawer.Visibility = Visibility.Collapsed;
                         visual.StopAnimation("Translation");

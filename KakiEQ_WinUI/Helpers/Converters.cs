@@ -9,9 +9,13 @@ namespace KakiEQ_WinUI.Helpers
 {
     public static class Converters
     {
-        private static readonly SolidColorBrush AccentBrush = new(Color.FromArgb(255, 187, 134, 252)); // #BB86FC
-        private static readonly SolidColorBrush InactiveBrush = new(Color.FromArgb(255, 119, 119, 119)); // #777777
-        private static readonly SolidColorBrush HeartBrush = new(Color.FromArgb(255, 255, 64, 129)); // #FF4081
+        private static SolidColorBrush? _accentBrush;
+        private static SolidColorBrush? _inactiveBrush;
+        private static SolidColorBrush? _heartBrush;
+
+        private static SolidColorBrush AccentBrush => _accentBrush ??= new(Color.FromArgb(255, 187, 134, 252)); // #BB86FC
+        private static SolidColorBrush InactiveBrush => _inactiveBrush ??= new(Color.FromArgb(255, 119, 119, 119)); // #777777
+        private static SolidColorBrush HeartBrush => _heartBrush ??= new(Color.FromArgb(255, 255, 64, 129)); // #FF4081
 
         public static Visibility ToVisibility(bool isVisible) => isVisible ? Visibility.Visible : Visibility.Collapsed;
         public static SolidColorBrush ToAccentBrush(bool isActive) => isActive ? AccentBrush : InactiveBrush;

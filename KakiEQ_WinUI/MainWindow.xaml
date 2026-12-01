@@ -38,7 +38,7 @@
                 <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Spacing="12" IsHitTestVisible="False">
                     <Border Width="36" Height="36" CornerRadius="11">
                         <Grid>
-                            <Image x:Name="AppLogoImage" Source="ms-appx:///Assets/Kaki_Oficial_Blanco.png" Width="32" Height="32" Stretch="Uniform"/>
+                            <Image x:Name="AppLogoImage" Width="32" Height="32" Stretch="Uniform"/>
                         </Grid>
                     </Border>
                     <StackPanel VerticalAlignment="Center">
@@ -278,7 +278,7 @@
                             </Grid.ColumnDefinitions>
 
                             <!-- Album Cover Thumbnail -->
-                            <Grid Grid.Column="0" Width="46" Height="46" CornerRadius="10" Background="{ThemeResource AppCoverPlaceholderBg}">
+                            <Grid x:Name="FloatingPlayerCoverBox" Grid.Column="0" Width="46" Height="46" CornerRadius="10" Background="{ThemeResource AppCoverPlaceholderBg}">
                                 <FontIcon Glyph="&#xEC4F;" FontSize="20" Foreground="{ThemeResource AppCoverPlaceholderFg}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 <Image Source="{x:Bind ViewModel.CurrentTrack.CoverThumbSource, Mode=OneWay}" Stretch="UniformToFill"/>
                                 <Rectangle RadiusX="9" RadiusY="9" Stroke="{ThemeResource AppBorder}" StrokeThickness="1" Margin="0.5" UseLayoutRounding="False" IsHitTestVisible="False"/>
@@ -323,7 +323,7 @@
                             </Button>
 
                             <!-- FAB PLAY/PAUSE (Material 3 Compact Action Button) -->
-                            <Button Command="{x:Bind ViewModel.PlayPauseCommand}"
+                            <Button x:Name="FloatingPlayFab" Command="{x:Bind ViewModel.PlayPauseCommand}"
                                     Background="#BB86FC" Foreground="#121212"
                                     Width="42" Height="42" CornerRadius="21" Padding="0"
                                     ToolTipService.ToolTip="{x:Bind ViewModel.PlayPauseTooltip, Mode=OneWay}"
@@ -1024,7 +1024,7 @@
                                 </Button>
 
                                 <!-- Play / Pause FAB -->
-                                <Button Command="{x:Bind ViewModel.PlayPauseCommand}"
+                                <Button x:Name="NowPlayingPlayFab" Command="{x:Bind ViewModel.PlayPauseCommand}"
                                         Background="#BB86FC" Foreground="#121212"
                                         Width="50" Height="50" CornerRadius="25" Padding="0"
                                         ToolTipService.ToolTip="{x:Bind ViewModel.PlayPauseTooltip, Mode=OneWay}"

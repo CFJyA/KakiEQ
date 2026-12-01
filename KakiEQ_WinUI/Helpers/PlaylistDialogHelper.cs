@@ -299,42 +299,35 @@ namespace KakiEQ_WinUI.Helpers
                     var dbService = MainViewModel.Instance?.DbService;
                     if (dbService != null)
                     {
-                        await dbService.AddPlaylistAsync(newPl);
-
+                        IEnumerable<Track>? initialTracks = null;
                         if (initialTrackToAdd != null)
                         {
-                            await dbService.AddTrackToPlaylistAsync(newPl.Name, initialTrackToAdd);
+                            initialTracks = new[] { initialTrackToAdd };
                         }
                         else if (multipleTracksList != null && multipleTracksList.Any())
                         {
-                            await dbService.AddTracksToPlaylistAsync(newPl.Name, multipleTracksList);
+                            initialTracks = multipleTracksList;
                         }
 
-                        if (MainViewModel.Instance != null)
-                        {
-                            await MainViewModel.Instance.LoadGlobalPlaylistsAsync();
-
-                            if (MainViewModel.Instance.CurrentView is PlaylistsViewModel pvm)
-                            {
-                                await pvm.LoadPlaylistsAsync();
-                            }
-                        }
+                        var created = await dbService.CreatePlaylistWithTracksAsync(newPl, initialTracks);
+                        MainViewModel.Instance?.NotifyPlaylistCreated(created);
 
                         string feedback;
                         if (initialTrackToAdd != null)
                         {
-                            feedback = $"Playlist '{newPl.Name}' creada con \"{initialTrackToAdd.Title}\"";
+                            feedback = $"Playlist '{created.Name}' creada con \"{initialTrackToAdd.Title}\"";
                         }
                         else if (multipleTracksList != null && multipleTracksList.Any())
                         {
-                            feedback = $"Playlist '{newPl.Name}' creada con {multipleTracksList.Count} canciones de \"{collectionName ?? "álbum"}\"";
+                            feedback = $"Playlist '{created.Name}' creada con {multipleTracksList.Count} canciones de \"{collectionName ?? "álbum"}\"";
                         }
                         else
                         {
-                            feedback = $"Playlist '{newPl.Name}' creada con éxito";
+                            feedback = $"Playlist '{created.Name}' creada con éxito";
                         }
 
                         MainWindow.Instance?.ShowToast(feedback);
+                        return created;
                     }
 
                     return newPl;
@@ -575,16 +568,7 @@ namespace KakiEQ_WinUI.Helpers
                     if (dbService != null)
                     {
                         await dbService.UpdatePlaylistAsync(playlist);
-
-                        if (MainViewModel.Instance != null)
-                        {
-                            await MainViewModel.Instance.LoadGlobalPlaylistsAsync();
-                            if (MainViewModel.Instance.CurrentView is PlaylistsViewModel pvm)
-                            {
-                                await pvm.LoadPlaylistsAsync();
-                            }
-                        }
-
+                        MainViewModel.Instance?.NotifyPlaylistUpdated(playlist);
                         MainWindow.Instance?.ShowToast($"Playlist '{playlist.Name}' actualizada");
                     }
 
@@ -669,14 +653,11 @@ namespace KakiEQ_WinUI.Helpers
                     };
                     plItem.Click += async (s, e) =>
                     {
-                        if (MainViewModel.Instance?.DbService != null)
+                        var vm = MainViewModel.Instance;
+                        if (vm?.DbService != null)
                         {
-                            await MainViewModel.Instance.DbService.AddTrackToPlaylistAsync(pl.Name, track);
-                            await MainViewModel.Instance.LoadGlobalPlaylistsAsync();
-                            if (MainViewModel.Instance.CurrentView is PlaylistsViewModel pvm)
-                            {
-                                await pvm.LoadPlaylistsAsync();
-                            }
+                            await vm.DbService.AddTrackToPlaylistAsync(pl.Name, track);
+                            await vm.SyncPlaylistStatsAsync(pl.Name);
                             MainWindow.Instance?.ShowToast($"\"{track.Title}\" añadida a {pl.Name}");
                         }
                     };
@@ -766,14 +747,11 @@ namespace KakiEQ_WinUI.Helpers
                     };
                     plItem.Click += async (s, e) =>
                     {
-                        if (MainViewModel.Instance?.DbService != null)
+                        var vm = MainViewModel.Instance;
+                        if (vm?.DbService != null)
                         {
-                            await MainViewModel.Instance.DbService.AddTracksToPlaylistAsync(pl.Name, tracks);
-                            await MainViewModel.Instance.LoadGlobalPlaylistsAsync();
-                            if (MainViewModel.Instance.CurrentView is PlaylistsViewModel pvm)
-                            {
-                                await pvm.LoadPlaylistsAsync();
-                            }
+                            await vm.DbService.AddTracksToPlaylistAsync(pl.Name, tracks);
+                            await vm.SyncPlaylistStatsAsync(pl.Name);
                             MainWindow.Instance?.ShowToast($"{tracks.Count} canciones de \"{collectionTitle}\" añadidas a {pl.Name}");
                         }
                     };

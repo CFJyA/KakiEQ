@@ -15,7 +15,9 @@ namespace KakiEQ_WinUI.Services.Data
         private readonly string _dbPath;
         private readonly string _playlistsDbPath;
         private readonly string _deviceEqProfilesDbPath;
-        private readonly SemaphoreSlim _dbLock = new(1, 1);
+        private readonly SemaphoreSlim _tracksLock = new(1, 1);
+        private readonly SemaphoreSlim _playlistsLock = new(1, 1);
+        private readonly SemaphoreSlim _deviceProfilesLock = new(1, 1);
 
         private List<Track>? _cachedTracks;
         private List<Playlist>? _cachedPlaylists;
@@ -24,7 +26,7 @@ namespace KakiEQ_WinUI.Services.Data
 
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
-            WriteIndented = true
+            WriteIndented = false
         };
 
         private static Task WriteJsonAtomicallyAsync(string targetPath, string json)
@@ -37,9 +39,11 @@ namespace KakiEQ_WinUI.Services.Data
             });
         }
 
-        public DatabaseService()
+        public DatabaseService(string? customDataFolder = null)
         {
-            var dataFolder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KakiEQ");
+            var dataFolder = !string.IsNullOrWhiteSpace(customDataFolder)
+                ? customDataFolder
+                : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "KakiEQ");
             _dbPath = Path.Combine(dataFolder, "library_data.json");
             _playlistsDbPath = Path.Combine(dataFolder, "playlists_data.json");
             _deviceEqProfilesDbPath = Path.Combine(dataFolder, "device_eq_profiles.json");
@@ -53,7 +57,7 @@ namespace KakiEQ_WinUI.Services.Data
                 return _cachedTracks.ToList();
             }
 
-            await _dbLock.WaitAsync();
+            await _tracksLock.WaitAsync();
             try
             {
                 if (_cachedTracks != null)
@@ -79,13 +83,37 @@ namespace KakiEQ_WinUI.Services.Data
             }
             finally
             {
-                _dbLock.Release();
+                _tracksLock.Release();
             }
+        }
+
+        private async Task<List<Track>> LoadTracksLockedAsync()
+        {
+            if (_cachedTracks != null)
+                return _cachedTracks;
+
+            if (!File.Exists(_dbPath))
+            {
+                _cachedTracks = new List<Track>();
+                return _cachedTracks;
+            }
+
+            try
+            {
+                var json = await Task.Run(() => File.ReadAllText(_dbPath));
+                var tracks = JsonSerializer.Deserialize<List<Track>>(json) ?? new List<Track>();
+                _cachedTracks = tracks.OrderBy(t => t.Artist).ThenBy(t => t.Album).ThenBy(t => t.TrackNumber).ToList();
+            }
+            catch
+            {
+                _cachedTracks = new List<Track>();
+            }
+            return _cachedTracks;
         }
 
         public async Task InsertTracksAsync(IEnumerable<Track> tracks)
         {
-            await _dbLock.WaitAsync();
+            await _tracksLock.WaitAsync();
             try
             {
                 var ordered = tracks.OrderBy(t => t.Artist).ThenBy(t => t.Album).ThenBy(t => t.TrackNumber).ToList();
@@ -95,13 +123,13 @@ namespace KakiEQ_WinUI.Services.Data
             }
             finally
             {
-                _dbLock.Release();
+                _tracksLock.Release();
             }
         }
 
         public async Task ClearLibraryAsync()
         {
-            await _dbLock.WaitAsync();
+            await _tracksLock.WaitAsync();
             try
             {
                 _cachedTracks = new List<Track>();
@@ -112,8 +140,40 @@ namespace KakiEQ_WinUI.Services.Data
             }
             finally
             {
-                _dbLock.Release();
+                _tracksLock.Release();
             }
+        }
+
+        private async Task<List<Playlist>> LoadPlaylistsLockedAsync()
+        {
+            if (_cachedPlaylists != null)
+                return _cachedPlaylists;
+
+            if (!File.Exists(_playlistsDbPath))
+            {
+                _cachedPlaylists = new List<Playlist>();
+                return _cachedPlaylists;
+            }
+
+            try
+            {
+                var json = await Task.Run(() => File.ReadAllText(_playlistsDbPath));
+                var playlists = JsonSerializer.Deserialize<List<Playlist>>(json) ?? new List<Playlist>();
+                _cachedPlaylists = playlists.Where(p => !p.IsCreateCard).ToList();
+            }
+            catch
+            {
+                _cachedPlaylists = new List<Playlist>();
+            }
+            return _cachedPlaylists;
+        }
+
+        private async Task SavePlaylistsLockedAsync(List<Playlist> playlists)
+        {
+            var cleanList = playlists.Where(p => !p.IsCreateCard).ToList();
+            _cachedPlaylists = cleanList;
+            var json = JsonSerializer.Serialize(cleanList, JsonOptions);
+            await WriteJsonAtomicallyAsync(_playlistsDbPath, json);
         }
 
         public async Task<List<Playlist>> GetAllPlaylistsAsync()
@@ -123,162 +183,181 @@ namespace KakiEQ_WinUI.Services.Data
                 return _cachedPlaylists.Where(p => !p.IsCreateCard).ToList();
             }
 
-            await _dbLock.WaitAsync();
+            await _playlistsLock.WaitAsync();
             try
             {
-                if (_cachedPlaylists != null)
-                {
-                    return _cachedPlaylists.Where(p => !p.IsCreateCard).ToList();
-                }
-
-                if (!File.Exists(_playlistsDbPath))
-                {
-                    _cachedPlaylists = new List<Playlist>();
-                    return new List<Playlist>();
-                }
-
-                var json = await Task.Run(() => File.ReadAllText(_playlistsDbPath));
-                var playlists = JsonSerializer.Deserialize<List<Playlist>>(json) ?? new List<Playlist>();
-                _cachedPlaylists = playlists.Where(p => !p.IsCreateCard).ToList();
-                return _cachedPlaylists.ToList();
-            }
-            catch
-            {
-                _cachedPlaylists = new List<Playlist>();
-                return new List<Playlist>();
+                var playlists = await LoadPlaylistsLockedAsync();
+                return playlists.Where(p => !p.IsCreateCard).ToList();
             }
             finally
             {
-                _dbLock.Release();
+                _playlistsLock.Release();
             }
         }
 
         public async Task SavePlaylistsAsync(IEnumerable<Playlist> playlists)
         {
-            await _dbLock.WaitAsync();
+            await _playlistsLock.WaitAsync();
             try
             {
-                var cleanList = playlists.Where(p => !p.IsCreateCard).ToList();
-                _cachedPlaylists = cleanList;
-                var json = JsonSerializer.Serialize(cleanList, JsonOptions);
-                await WriteJsonAtomicallyAsync(_playlistsDbPath, json);
+                await SavePlaylistsLockedAsync(playlists.ToList());
             }
             finally
             {
-                _dbLock.Release();
+                _playlistsLock.Release();
+            }
+        }
+
+        public async Task<Playlist> CreatePlaylistWithTracksAsync(Playlist playlist, IEnumerable<Track>? initialTracks = null)
+        {
+            await _playlistsLock.WaitAsync();
+            try
+            {
+                var playlists = await LoadPlaylistsLockedAsync();
+                playlist.Id = playlists.Any() ? playlists.Max(p => p.Id) + 1 : 1;
+                playlist.CreatedAt = DateTime.Now;
+                if (playlist.TrackIds == null) playlist.TrackIds = new List<int>();
+                if (playlist.TrackFilePaths == null) playlist.TrackFilePaths = new List<string>();
+
+                if (initialTracks != null)
+                {
+                    foreach (var track in initialTracks)
+                    {
+                        if (track == null) continue;
+                        if (!playlist.TrackIds.Contains(track.Id))
+                            playlist.TrackIds.Add(track.Id);
+                        if (!string.IsNullOrEmpty(track.FilePath) && !playlist.TrackFilePaths.Contains(track.FilePath))
+                            playlist.TrackFilePaths.Add(track.FilePath);
+                        if (string.IsNullOrEmpty(playlist.CoverImagePath) && !string.IsNullOrEmpty(track.CoverImagePath))
+                            playlist.CoverImagePath = track.CoverImagePath;
+                    }
+                }
+
+                playlist.TrackCount = Math.Max(playlist.TrackIds.Count, playlist.TrackFilePaths.Count);
+                playlists.Add(playlist);
+                await SavePlaylistsLockedAsync(playlists);
+                return playlist;
+            }
+            finally
+            {
+                _playlistsLock.Release();
             }
         }
 
         public async Task AddPlaylistAsync(Playlist playlist)
         {
-            var playlists = await GetAllPlaylistsAsync();
-            playlist.Id = playlists.Any() ? playlists.Max(p => p.Id) + 1 : 1;
-            playlist.CreatedAt = DateTime.Now;
-            playlists.Add(playlist);
-            await SavePlaylistsAsync(playlists);
+            await CreatePlaylistWithTracksAsync(playlist, null);
         }
 
         public async Task DeletePlaylistAsync(int playlistId)
         {
-            var playlists = await GetAllPlaylistsAsync();
-            var existing = playlists.FirstOrDefault(p => p.Id == playlistId);
-            if (existing != null)
+            await _playlistsLock.WaitAsync();
+            try
             {
-                playlists.Remove(existing);
-                await SavePlaylistsAsync(playlists);
+                var playlists = await LoadPlaylistsLockedAsync();
+                var existing = playlists.FirstOrDefault(p => p.Id == playlistId);
+                if (existing != null)
+                {
+                    playlists.Remove(existing);
+                    await SavePlaylistsLockedAsync(playlists);
+                }
+            }
+            finally
+            {
+                _playlistsLock.Release();
             }
         }
 
         public async Task UpdatePlaylistAsync(Playlist playlist)
         {
-            var playlists = await GetAllPlaylistsAsync();
-            var existing = playlists.FirstOrDefault(p => p.Id == playlist.Id);
-            if (existing != null)
+            await _playlistsLock.WaitAsync();
+            try
             {
-                playlists.Remove(existing);
-                playlists.Add(playlist);
-                await SavePlaylistsAsync(playlists);
+                var playlists = await LoadPlaylistsLockedAsync();
+                var existing = playlists.FirstOrDefault(p => p.Id == playlist.Id);
+                if (existing != null)
+                {
+                    int idx = playlists.IndexOf(existing);
+                    playlists[idx] = playlist;
+                    await SavePlaylistsLockedAsync(playlists);
+                }
+            }
+            finally
+            {
+                _playlistsLock.Release();
             }
         }
 
         public async Task AddTrackToPlaylistAsync(string playlistName, Track track)
         {
-            var playlists = await GetAllPlaylistsAsync();
-            var playlist = playlists.FirstOrDefault(p => p.Name.Equals(playlistName, StringComparison.OrdinalIgnoreCase));
-
-            if (playlist == null)
-            {
-                playlist = new Playlist { Name = playlistName, TrackCount = 0 };
-                playlist.Id = playlists.Any() ? playlists.Max(p => p.Id) + 1 : 1;
-                playlist.CreatedAt = DateTime.Now;
-                playlists.Add(playlist);
-            }
-
-            if (!playlist.TrackIds.Contains(track.Id))
-            {
-                playlist.TrackIds.Add(track.Id);
-            }
-            if (!string.IsNullOrEmpty(track.FilePath) && !playlist.TrackFilePaths.Contains(track.FilePath))
-            {
-                playlist.TrackFilePaths.Add(track.FilePath);
-            }
-            playlist.TrackCount = playlist.TrackIds.Count;
-
-            if (playlist.TrackCount == 1 || string.IsNullOrEmpty(playlist.CoverImagePath))
-            {
-                playlist.CoverImagePath = track.CoverImagePath;
-            }
-
-            await SavePlaylistsAsync(playlists);
+            if (track == null) return;
+            await AddTracksToPlaylistAsync(playlistName, new[] { track });
         }
 
         public async Task AddTracksToPlaylistAsync(string playlistName, IEnumerable<Track> tracks)
         {
-            var playlists = await GetAllPlaylistsAsync();
-            var playlist = playlists.FirstOrDefault(p => p.Name.Equals(playlistName, StringComparison.OrdinalIgnoreCase));
-
-            if (playlist == null)
+            await _playlistsLock.WaitAsync();
+            try
             {
-                playlist = new Playlist { Name = playlistName, TrackCount = 0 };
-                playlist.Id = playlists.Any() ? playlists.Max(p => p.Id) + 1 : 1;
-                playlist.CreatedAt = DateTime.Now;
-                playlists.Add(playlist);
+                var playlists = await LoadPlaylistsLockedAsync();
+                var playlist = playlists.FirstOrDefault(p => p.Name.Equals(playlistName, StringComparison.OrdinalIgnoreCase));
+
+                if (playlist == null)
+                {
+                    playlist = new Playlist { Name = playlistName, TrackCount = 0 };
+                    playlist.Id = playlists.Any() ? playlists.Max(p => p.Id) + 1 : 1;
+                    playlist.CreatedAt = DateTime.Now;
+                    playlists.Add(playlist);
+                }
+
+                if (playlist.TrackIds == null) playlist.TrackIds = new List<int>();
+                if (playlist.TrackFilePaths == null) playlist.TrackFilePaths = new List<string>();
+
+                foreach (var track in tracks)
+                {
+                    if (track == null) continue;
+                    if (!playlist.TrackIds.Contains(track.Id))
+                    {
+                        playlist.TrackIds.Add(track.Id);
+                    }
+                    if (!string.IsNullOrEmpty(track.FilePath) && !playlist.TrackFilePaths.Contains(track.FilePath))
+                    {
+                        playlist.TrackFilePaths.Add(track.FilePath);
+                    }
+                    if (string.IsNullOrEmpty(playlist.CoverImagePath) && !string.IsNullOrEmpty(track.CoverImagePath))
+                    {
+                        playlist.CoverImagePath = track.CoverImagePath;
+                    }
+                }
+
+                playlist.TrackCount = Math.Max(playlist.TrackIds.Count, playlist.TrackFilePaths.Count);
+                await SavePlaylistsLockedAsync(playlists);
             }
-
-            if (playlist.TrackIds == null) playlist.TrackIds = new List<int>();
-            if (playlist.TrackFilePaths == null) playlist.TrackFilePaths = new List<string>();
-
-            foreach (var track in tracks)
+            finally
             {
-                if (!playlist.TrackIds.Contains(track.Id))
-                {
-                    playlist.TrackIds.Add(track.Id);
-                }
-                if (!string.IsNullOrEmpty(track.FilePath) && !playlist.TrackFilePaths.Contains(track.FilePath))
-                {
-                    playlist.TrackFilePaths.Add(track.FilePath);
-                }
-                if (string.IsNullOrEmpty(playlist.CoverImagePath) && !string.IsNullOrEmpty(track.CoverImagePath))
-                {
-                    playlist.CoverImagePath = track.CoverImagePath;
-                }
+                _playlistsLock.Release();
             }
-
-            playlist.TrackCount = playlist.TrackIds.Count;
-            await SavePlaylistsAsync(playlists);
         }
 
         public async Task UpdatePlaylistTracksOrderAsync(string playlistName, IEnumerable<Track> orderedTracks)
         {
-            var playlists = await GetAllPlaylistsAsync();
-            var playlist = playlists.FirstOrDefault(p => p.Name.Equals(playlistName, StringComparison.OrdinalIgnoreCase));
-            if (playlist != null)
+            await _playlistsLock.WaitAsync();
+            try
             {
-                var trackList = orderedTracks.ToList();
-                playlist.TrackIds = trackList.Select(t => t.Id).ToList();
-                playlist.TrackFilePaths = trackList.Where(t => !string.IsNullOrEmpty(t.FilePath)).Select(t => t.FilePath).ToList();
-                playlist.TrackCount = playlist.TrackIds.Count;
-                await SavePlaylistsAsync(playlists);
+                var playlists = await LoadPlaylistsLockedAsync();
+                var playlist = playlists.FirstOrDefault(p => p.Name.Equals(playlistName, StringComparison.OrdinalIgnoreCase));
+                if (playlist != null)
+                {
+                    var trackList = orderedTracks.ToList();
+                    playlist.TrackIds = trackList.Select(t => t.Id).ToList();
+                    playlist.TrackFilePaths = trackList.Where(t => !string.IsNullOrEmpty(t.FilePath)).Select(t => t.FilePath).ToList();
+                    playlist.TrackCount = playlist.TrackIds.Count;
+                    await SavePlaylistsLockedAsync(playlists);
+                }
+            }
+            finally
+            {
+                _playlistsLock.Release();
             }
         }
 
@@ -345,35 +424,44 @@ namespace KakiEQ_WinUI.Services.Data
         public async Task RemoveTrackFromPlaylistAsync(string playlistName, Track track)
         {
             if (track == null) return;
-            var playlists = await GetAllPlaylistsAsync();
-            var playlist = playlists.FirstOrDefault(p => p.Name.Equals(playlistName, StringComparison.OrdinalIgnoreCase));
-
-            if (playlist != null)
+            await _playlistsLock.WaitAsync();
+            try
             {
-                playlist.TrackIds?.Remove(track.Id);
-                if (!string.IsNullOrEmpty(track.FilePath) && playlist.TrackFilePaths != null)
-                {
-                    playlist.TrackFilePaths.RemoveAll(p => p.Equals(track.FilePath, StringComparison.OrdinalIgnoreCase));
-                }
-                playlist.TrackCount = playlist.TrackFilePaths?.Count > 0
-                    ? playlist.TrackFilePaths.Count
-                    : (playlist.TrackIds?.Count ?? 0);
+                var playlists = await LoadPlaylistsLockedAsync();
+                var playlist = playlists.FirstOrDefault(p => p.Name.Equals(playlistName, StringComparison.OrdinalIgnoreCase));
 
-                if (playlist.TrackCount == 0)
+                if (playlist != null)
                 {
-                    playlist.CoverImagePath = null;
-                }
+                    playlist.TrackIds?.Remove(track.Id);
+                    if (!string.IsNullOrEmpty(track.FilePath) && playlist.TrackFilePaths != null)
+                    {
+                        playlist.TrackFilePaths.RemoveAll(p => p.Equals(track.FilePath, StringComparison.OrdinalIgnoreCase));
+                    }
+                    playlist.TrackCount = playlist.TrackFilePaths?.Count > 0
+                        ? playlist.TrackFilePaths.Count
+                        : (playlist.TrackIds?.Count ?? 0);
 
-                await SavePlaylistsAsync(playlists);
+                    if (playlist.TrackCount == 0)
+                    {
+                        playlist.CoverImagePath = null;
+                    }
+
+                    await SavePlaylistsLockedAsync(playlists);
+                }
+            }
+            finally
+            {
+                _playlistsLock.Release();
             }
         }
 
         public async Task RecordTrackPlayAsync(Track track)
         {
             if (track == null) return;
+            await _tracksLock.WaitAsync();
             try
             {
-                var tracks = await GetAllTracksAsync();
+                var tracks = await LoadTracksLockedAsync();
                 Track? existing = null;
                 if (!string.IsNullOrEmpty(track.FilePath))
                 {
@@ -387,12 +475,17 @@ namespace KakiEQ_WinUI.Services.Data
                     existing.LastPlayed = DateTime.Now;
                     track.PlayCount = existing.PlayCount;
                     track.LastPlayed = existing.LastPlayed;
-                    await InsertTracksAsync(tracks);
+                    var json = JsonSerializer.Serialize(tracks, JsonOptions);
+                    await WriteJsonAtomicallyAsync(_dbPath, json);
                 }
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[Database] Error recording play: {ex.Message}");
+            }
+            finally
+            {
+                _tracksLock.Release();
             }
         }
 
@@ -402,9 +495,10 @@ namespace KakiEQ_WinUI.Services.Data
             var batch = updatedTracks.Where(t => t != null && !string.IsNullOrEmpty(t.FilePath)).ToList();
             if (batch.Count == 0) return;
 
+            await _tracksLock.WaitAsync();
             try
             {
-                var tracks = await GetAllTracksAsync();
+                var tracks = await LoadTracksLockedAsync();
                 var map = tracks.Where(t => !string.IsNullOrEmpty(t.FilePath))
                                 .GroupBy(t => t.FilePath, StringComparer.OrdinalIgnoreCase)
                                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
@@ -434,12 +528,19 @@ namespace KakiEQ_WinUI.Services.Data
 
                 if (anyChanged)
                 {
-                    await InsertTracksAsync(tracks);
+                    var ordered = tracks.OrderBy(t => t.Artist).ThenBy(t => t.Album).ThenBy(t => t.TrackNumber).ToList();
+                    _cachedTracks = ordered;
+                    var json = JsonSerializer.Serialize(ordered, JsonOptions);
+                    await WriteJsonAtomicallyAsync(_dbPath, json);
                 }
             }
             catch (Exception ex)
             {
                 System.Diagnostics.Debug.WriteLine($"[Database] Error saving harmonic batch: {ex.Message}");
+            }
+            finally
+            {
+                _tracksLock.Release();
             }
         }
 
@@ -497,7 +598,7 @@ namespace KakiEQ_WinUI.Services.Data
                 return _cachedDeviceEqProfiles.Select(p => p.Clone()).ToList();
             }
 
-            await _dbLock.WaitAsync();
+            await _deviceProfilesLock.WaitAsync();
             try
             {
                 if (_cachedDeviceEqProfiles != null)
@@ -523,7 +624,7 @@ namespace KakiEQ_WinUI.Services.Data
             }
             finally
             {
-                _dbLock.Release();
+                _deviceProfilesLock.Release();
             }
         }
 
@@ -544,7 +645,7 @@ namespace KakiEQ_WinUI.Services.Data
         {
             if (profile == null || string.IsNullOrWhiteSpace(profile.DeviceId)) return;
 
-            await _dbLock.WaitAsync();
+            await _deviceProfilesLock.WaitAsync();
             try
             {
                 var list = _cachedDeviceEqProfiles ?? new List<DeviceEqProfile>();
@@ -588,7 +689,7 @@ namespace KakiEQ_WinUI.Services.Data
             }
             finally
             {
-                _dbLock.Release();
+                _deviceProfilesLock.Release();
             }
         }
     }

@@ -24,6 +24,9 @@ namespace KakiEQ_WinUI.Views
         {
             InitializeComponent();
 
+            SettingsAppLogoImage.Source = AssetHelper.GetBitmap("Kaki_Oficial_Blanco.png");
+            SettingsCodexLogoImage.Source = AssetHelper.GetBitmap("CY_L_Oficial_Transparente.png");
+
             ExtendsContentIntoTitleBar = true;
             SetTitleBar(TitleBarBorder);
 
@@ -35,6 +38,10 @@ namespace KakiEQ_WinUI.Views
             LoadSettingsData();
             _appWindow?.Show();
             Activate();
+            if (Content is FrameworkElement fe)
+            {
+                FluidAnimationHelper.PlayPageEntranceAnimation(fe);
+            }
         }
 
         private void ConfigureWindowSize()

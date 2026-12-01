@@ -343,7 +343,7 @@
                                 </Grid.ColumnDefinitions>
 
                                 <Border Grid.Column="0" Width="52" Height="52" CornerRadius="14" Background="{ThemeResource AppAccentContainer}">
-                                    <Image Source="ms-appx:///Assets/Kaki_Oficial_Blanco.png" Width="42" Height="42" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                    <Image x:Name="SettingsAppLogoImage" Width="42" Height="42" Stretch="Uniform" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                 </Border>
 
                                 <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
@@ -371,7 +371,7 @@
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
 
-                                    <Image Grid.Column="0" Source="ms-appx:///Assets/CY_L_Oficial_Transparente.png" Width="52" Height="52" Stretch="Uniform" VerticalAlignment="Center"/>
+                                    <Image x:Name="SettingsCodexLogoImage" Grid.Column="0" Width="52" Height="52" Stretch="Uniform" VerticalAlignment="Center"/>
 
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="3">
                                         <TextBlock Text="Desarrollado por Codex Yolpaki" FontWeight="Bold" FontSize="14" Foreground="{ThemeResource AppTextPrimary}"/>

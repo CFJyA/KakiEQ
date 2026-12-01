@@ -80,6 +80,10 @@ namespace KakiEQ_WinUI.Views
 
             _appWindow?.Show();
             Activate();
+            if (Content is FrameworkElement rootEl)
+            {
+                Helpers.FluidAnimationHelper.PlayPageEntranceAnimation(rootEl);
+            }
 
             // Ejecutar en prioridad Normal inmediatamente tras mostrar el frame para apertura instantánea a 120 FPS
             DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () =>
@@ -249,6 +253,7 @@ namespace KakiEQ_WinUI.Views
             {
                 TracksContainerGrid.Visibility = Visibility.Collapsed;
                 AlbumsContainerGrid.Visibility = Visibility.Visible;
+                Helpers.FluidAnimationHelper.PlayPageEntranceAnimation(AlbumsContainerGrid);
 
                 FilterAndDisplayAlbums();
 
@@ -265,6 +270,7 @@ namespace KakiEQ_WinUI.Views
             {
                 AlbumsContainerGrid.Visibility = Visibility.Collapsed;
                 TracksContainerGrid.Visibility = Visibility.Visible;
+                Helpers.FluidAnimationHelper.PlayPageEntranceAnimation(TracksContainerGrid);
 
                 FilterAndDisplayTracks();
 
@@ -893,6 +899,16 @@ namespace KakiEQ_WinUI.Views
                 if (!string.IsNullOrEmpty(mappedCamelot))
                     _selectedTrack.CamelotKey = mappedCamelot;
                 _selectedTrack.HasUnembeddedMetadata = false;
+                try
+                {
+                    var fi = new FileInfo(filePath);
+                    if (fi.Exists)
+                    {
+                        _selectedTrack.FileSize = fi.Length;
+                        _selectedTrack.LastWriteTimeUtcTicks = fi.LastWriteTimeUtc.Ticks;
+                    }
+                }
+                catch { }
 
                 // Save to database & broadcast real-time update to all app views
                 var vm = MainViewModel.Instance;
@@ -1638,6 +1654,7 @@ namespace KakiEQ_WinUI.Views
 
             try
             {
+                Helpers.HarmonicAnalysisHelper.SetBackgroundAnalysisPaused(true);
                 await Task.Run(async () =>
                 {
                     await Parallel.ForEachAsync(
@@ -1694,6 +1711,7 @@ namespace KakiEQ_WinUI.Views
             }
             finally
             {
+                Helpers.HarmonicAnalysisHelper.SetBackgroundAnalysisPaused(false);
                 uiTimer.Stop();
                 try { await activeDbSaveTask; } catch { }
 

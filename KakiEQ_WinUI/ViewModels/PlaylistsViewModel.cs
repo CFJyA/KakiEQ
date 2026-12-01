@@ -1,5 +1,5 @@
 using System;
-using System.Collections.ObjectModel;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
@@ -13,7 +13,7 @@ namespace KakiEQ_WinUI.ViewModels
     {
         private readonly DatabaseService _dbService;
 
-        public ObservableCollection<Playlist> Playlists { get; } = new();
+        public BulkObservableCollection<Playlist> Playlists { get; } = new();
 
         public ICommand CreatePlaylistCommand { get; }
 
@@ -29,23 +29,103 @@ namespace KakiEQ_WinUI.ViewModels
             var playlists = await _dbService.GetAllPlaylistsAsync();
             RunOnUIThread(() =>
             {
-                Playlists.Clear();
+                var items = new List<Playlist>(playlists.Count + 1)
+                {
+                    new Playlist
+                    {
+                        Id = -1,
+                        Name = "Crear Playlist",
+                        IsCreateCard = true
+                    }
+                };
+                items.AddRange(playlists.Where(x => !x.IsCreateCard));
+                Playlists.ReplaceAll(items);
+            });
+        }
 
-                // 1. First card is always the '+' Create Playlist card
-                Playlists.Add(new Playlist
+        public void EnsureCreateCardExists()
+        {
+            if (Playlists.Count == 0 || !Playlists[0].IsCreateCard)
+            {
+                Playlists.Insert(0, new Playlist
                 {
                     Id = -1,
                     Name = "Crear Playlist",
                     IsCreateCard = true
                 });
+            }
+        }
 
-                // 2. User created playlists
-                foreach (var p in playlists.Where(x => !x.IsCreateCard))
+        public void InsertPlaylistInstant(Playlist newPlaylist)
+        {
+            if (newPlaylist == null || newPlaylist.IsCreateCard) return;
+            RunOnUIThread(() =>
+            {
+                EnsureCreateCardExists();
+                var existing = Playlists.FirstOrDefault(p => !p.IsCreateCard && p.Id == newPlaylist.Id);
+                if (existing == null)
                 {
-                    Playlists.Add(p);
+                    Playlists.Insert(Math.Min(1, Playlists.Count), newPlaylist);
                 }
+                else
+                {
+                    existing.Name = newPlaylist.Name;
+                    existing.Description = newPlaylist.Description;
+                    existing.CoverImagePath = newPlaylist.CoverImagePath;
+                    existing.TrackCount = newPlaylist.TrackCount;
+                }
+            });
+        }
 
-                OnPropertyChanged(nameof(Playlists));
+        public void UpdatePlaylistInstant(Playlist updated)
+        {
+            if (updated == null || updated.IsCreateCard) return;
+            RunOnUIThread(() =>
+            {
+                var match = Playlists.FirstOrDefault(p => !p.IsCreateCard &&
+                    (p.Id == updated.Id || p.Name.Equals(updated.Name, StringComparison.OrdinalIgnoreCase)));
+                if (match != null && !ReferenceEquals(match, updated))
+                {
+                    match.Name = updated.Name;
+                    match.Description = updated.Description;
+                    match.CoverImagePath = updated.CoverImagePath;
+                    match.TrackCount = updated.TrackCount;
+                    match.TrackIds = updated.TrackIds?.ToList() ?? match.TrackIds;
+                    match.TrackFilePaths = updated.TrackFilePaths?.ToList() ?? match.TrackFilePaths;
+                }
+            });
+        }
+
+        public void UpdatePlaylistStatsInstant(string playlistName, int trackCount, string? coverImagePath)
+        {
+            if (string.IsNullOrWhiteSpace(playlistName)) return;
+            RunOnUIThread(() =>
+            {
+                var match = Playlists.FirstOrDefault(p => !p.IsCreateCard && p.Name.Equals(playlistName, StringComparison.OrdinalIgnoreCase));
+                if (match != null)
+                {
+                    match.TrackCount = trackCount;
+                    if (!string.IsNullOrEmpty(coverImagePath))
+                    {
+                        match.CoverImagePath = coverImagePath;
+                    }
+                    else if (trackCount == 0)
+                    {
+                        match.CoverImagePath = null;
+                    }
+                }
+            });
+        }
+
+        public void RemovePlaylistInstant(int playlistId)
+        {
+            RunOnUIThread(() =>
+            {
+                var match = Playlists.FirstOrDefault(p => !p.IsCreateCard && p.Id == playlistId);
+                if (match != null)
+                {
+                    Playlists.Remove(match);
+                }
             });
         }
 
@@ -54,23 +134,29 @@ namespace KakiEQ_WinUI.ViewModels
             int realCount = Playlists.Count(p => !p.IsCreateCard);
             string playlistName = string.IsNullOrWhiteSpace(name) ? $"Playlist {realCount + 1}" : name;
             var newPlaylist = new Playlist { Name = playlistName, TrackCount = 0 };
-            await _dbService.AddPlaylistAsync(newPlaylist);
-            await LoadPlaylistsAsync();
+            var created = await _dbService.CreatePlaylistWithTracksAsync(newPlaylist);
             if (MainViewModel.Instance != null)
             {
-                await MainViewModel.Instance.LoadGlobalPlaylistsAsync();
+                MainViewModel.Instance.NotifyPlaylistCreated(created);
+            }
+            else
+            {
+                InsertPlaylistInstant(created);
             }
         }
 
         public async Task DeletePlaylistAsync(Playlist playlist)
         {
             if (playlist == null || playlist.IsCreateCard) return;
-            await _dbService.DeletePlaylistAsync(playlist.Id);
-            await LoadPlaylistsAsync();
             if (MainViewModel.Instance != null)
             {
-                await MainViewModel.Instance.LoadGlobalPlaylistsAsync();
+                MainViewModel.Instance.NotifyPlaylistDeleted(playlist.Id);
             }
+            else
+            {
+                RemovePlaylistInstant(playlist.Id);
+            }
+            await _dbService.DeletePlaylistAsync(playlist.Id);
         }
     }
 }

@@ -30,6 +30,7 @@ namespace KakiEQ_WinUI.Services.Audio
         private static Process? _daemonProcess;
         private static StreamWriter? _daemonWriter;
         private static readonly object DaemonLock = new();
+        private static readonly SemaphoreSlim JobSerializationLock = new(1, 1);
         private static TaskCompletionSource<bool>? _daemonReadyTcs;
         private static TaskCompletionSource<string?>? _currentJobTcs;
         private static IProgress<int>? _currentJobProgress;
@@ -40,7 +41,41 @@ namespace KakiEQ_WinUI.Services.Audio
         static KaraokeService()
         {
             Initialize();
-            _ = Task.Run(EnsureDaemonRunningAsync);
+            AppDomain.CurrentDomain.ProcessExit += (_, _) => Shutdown();
+        }
+
+        public static void Shutdown()
+        {
+            try
+            {
+                lock (DaemonLock)
+                {
+                    if (_daemonProcess != null)
+                    {
+                        try
+                        {
+                            if (!_daemonProcess.HasExited)
+                            {
+                                try { _daemonWriter?.WriteLine("EXIT"); _daemonWriter?.Flush(); } catch { }
+                                if (!_daemonProcess.WaitForExit(350))
+                                {
+                                    _daemonProcess.Kill(entireProcessTree: true);
+                                }
+                            }
+                        }
+                        catch { }
+                        finally
+                        {
+                            try { _daemonWriter?.Dispose(); } catch { }
+                            try { _daemonProcess.Dispose(); } catch { }
+                            _daemonWriter = null;
+                            _daemonProcess = null;
+                        }
+                    }
+                }
+                _currentJobTcs?.TrySetCanceled();
+            }
+            catch { }
         }
 
         public static void Initialize()
@@ -319,48 +354,68 @@ namespace KakiEQ_WinUI.Services.Audio
             string targetKinstPath = Path.Combine(CacheDirectory, $"{key}.kinst");
             statusCallback?.Invoke("Aislando instrumental con IA ultrarrápida (DirectML GPU)...");
 
-            bool daemonReady = await EnsureDaemonRunningAsync();
-
-            string? resultPath = null;
-            if (daemonReady && _daemonWriter != null)
+            await JobSerializationLock.WaitAsync(cancellationToken);
+            try
             {
-                var jobTcs = new TaskCompletionSource<string?>();
-                lock (DaemonLock)
+                bool daemonReady = await EnsureDaemonRunningAsync();
+
+                string? resultPath = null;
+                if (daemonReady && _daemonWriter != null)
                 {
-                    _currentJobProgress = progress;
-                    _currentJobTcs = jobTcs;
-                    _currentJobTargetFile = targetKinstPath;
-                    _daemonWriter.WriteLine($"PROCESS\t{track.FilePath}\t{targetKinstPath}");
+                    var jobTcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    lock (DaemonLock)
+                    {
+                        _currentJobProgress = progress;
+                        _currentJobTcs = jobTcs;
+                        _currentJobTargetFile = targetKinstPath;
+                        _daemonWriter.WriteLine($"PROCESS\t{track.FilePath}\t{targetKinstPath}");
+                    }
+
+                    using (cancellationToken.Register(() => jobTcs.TrySetCanceled()))
+                    {
+                        try
+                        {
+                            resultPath = await jobTcs.Task;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            return null;
+                        }
+                        finally
+                        {
+                            lock (DaemonLock)
+                            {
+                                _currentJobProgress = null;
+                                if (ReferenceEquals(_currentJobTcs, jobTcs))
+                                {
+                                    _currentJobTcs = null;
+                                }
+                                _currentJobTargetFile = null;
+                            }
+                        }
+                    }
                 }
 
-                using (cancellationToken.Register(() => jobTcs.TrySetCanceled()))
+                // Fallback if daemon timed out or failed
+                if (string.IsNullOrEmpty(resultPath) || !File.Exists(resultPath))
                 {
-                    try
-                    {
-                        resultPath = await jobTcs.Task;
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        return null;
-                    }
+                    resultPath = await SeparateTrackFallbackAsync(track, targetKinstPath, progress, cancellationToken);
                 }
-            }
 
-            // Fallback if daemon timed out or failed
-            if (string.IsNullOrEmpty(resultPath) || !File.Exists(resultPath))
+                if (!string.IsNullOrEmpty(resultPath) && File.Exists(resultPath))
+                {
+                    CachedKeys[key] = true;
+                    progress?.Report(100);
+                    TrackKaraokeReady?.Invoke(null, track);
+                    return resultPath;
+                }
+
+                return null;
+            }
+            finally
             {
-                resultPath = await SeparateTrackFallbackAsync(track, targetKinstPath, progress, cancellationToken);
+                JobSerializationLock.Release();
             }
-
-            if (!string.IsNullOrEmpty(resultPath) && File.Exists(resultPath))
-            {
-                CachedKeys[key] = true;
-                progress?.Report(100);
-                TrackKaraokeReady?.Invoke(null, track);
-                return resultPath;
-            }
-
-            return null;
         }
 
         // --- PROACTIVE PRE-PROCESSING ENGINE ---
@@ -385,27 +440,9 @@ namespace KakiEQ_WinUI.Services.Audio
 
         public static void EnqueueTracksForPreload(IEnumerable<Track>? tracks)
         {
-            if (tracks == null) return;
-
-            lock (PreloadLock)
-            {
-                foreach (var track in tracks)
-                {
-                    if (track == null || string.IsNullOrEmpty(track.FilePath)) continue;
-                    string key = GetTrackKey(track);
-                    if (string.IsNullOrEmpty(key) || CachedKeys.ContainsKey(key) || EnqueuedKeys.Contains(key))
-                        continue;
-
-                    EnqueuedKeys.Add(key);
-                    LibraryQueue.Enqueue(track);
-                }
-
-                if (!_isPreloaderRunning && (!HighPriorityQueue.IsEmpty || !LibraryQueue.IsEmpty))
-                {
-                    _isPreloaderRunning = true;
-                    _ = Task.Run(ProcessPreloadQueueAsync);
-                }
-            }
+            // Keep AI stem separation strictly on-demand so large libraries never trigger
+            // ribuan/thousands of heavy Python/Demucs background runs after startup.
+            _ = tracks;
         }
 
         private static async Task ProcessPreloadQueueAsync()

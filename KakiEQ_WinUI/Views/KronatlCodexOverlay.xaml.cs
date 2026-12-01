@@ -37,6 +37,13 @@ namespace KakiEQ_WinUI.Views
             InitializeComponent();
             KeyDown += KronatlCodexOverlay_KeyDown;
 
+            CodexParticlesTop.Source = AssetHelper.GetBitmap("kronatl_particles_otono.png");
+            CodexParticlesBottom.Source = AssetHelper.GetBitmap("kronatl_particles_otono.png");
+            var defEmblem = AssetHelper.GetBitmap("kronatl_emblem_otono.png");
+            HeaderEmblemImage.Source = defEmblem;
+            Card0EmblemImage.Source = defEmblem;
+            SummaryEmblemImage.Source = defEmblem;
+
             _storyTimer = new DispatcherTimer
             {
                 Interval = TimeSpan.FromMilliseconds(16) // ~60 FPS GPU-scaled transform fill
@@ -221,9 +228,10 @@ namespace KakiEQ_WinUI.Views
             {
                 try
                 {
-                    var partUri = new Uri(season.ParticlesImagePath);
-                    CodexParticlesTop.Source = new BitmapImage(partUri);
-                    CodexParticlesBottom.Source = new BitmapImage(partUri);
+                    var partSource = AssetHelper.GetBitmap(season.ParticlesImagePath)
+                        ?? new BitmapImage(new Uri(season.ParticlesImagePath));
+                    CodexParticlesTop.Source = partSource;
+                    CodexParticlesBottom.Source = partSource;
                 }
                 catch { }
             }
@@ -236,10 +244,11 @@ namespace KakiEQ_WinUI.Views
             {
                 try
                 {
-                    var embUri = new Uri(season.EmblemImagePath);
-                    HeaderEmblemImage.Source = new BitmapImage(embUri);
-                    Card0EmblemImage.Source = new BitmapImage(embUri);
-                    SummaryEmblemImage.Source = new BitmapImage(embUri);
+                    var embSource = AssetHelper.GetBitmap(season.EmblemImagePath)
+                        ?? new BitmapImage(new Uri(season.EmblemImagePath));
+                    HeaderEmblemImage.Source = embSource;
+                    Card0EmblemImage.Source = embSource;
+                    SummaryEmblemImage.Source = embSource;
                 }
                 catch { }
             }

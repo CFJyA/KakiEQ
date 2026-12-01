@@ -25,7 +25,7 @@ namespace KakiEQ_WinUI.ViewModels
         private string _searchQuery = string.Empty;
         private AlbumFilterType _selectedFilter = AlbumFilterType.All;
 
-        public ObservableCollection<AlbumItem> Albums { get; } = new();
+        public BulkObservableCollection<AlbumItem> Albums { get; } = new();
 
         public string SearchQuery
         {
@@ -127,11 +127,7 @@ namespace KakiEQ_WinUI.ViewModels
 
             var list = filtered.ToList();
 
-            Albums.Clear();
-            foreach (var album in list)
-            {
-                Albums.Add(album);
-            }
+            Albums.ReplaceAll(list);
             OnPropertyChanged(nameof(TotalAlbumsCountFormatted));
         }
     }
