@@ -3,11 +3,13 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
+using KakiEQ_WinUI.Helpers;
 using KakiEQ_WinUI.Models;
 
 namespace KakiEQ_WinUI.Services.Audio
@@ -26,6 +28,10 @@ namespace KakiEQ_WinUI.Services.Audio
         private static readonly object PreloadLock = new();
         private static bool _isPreloaderRunning = false;
 
+        private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+        private static readonly Regex PercentWithJobRegex = new(@"^PROGRESS:([^:]+):(\d+)$", RegexOptions.Compiled);
+        private static readonly Regex PercentLegacyRegex = new(@"PROGRESS:(\d+)", RegexOptions.Compiled);
+
         // --- PERSISTENT DAEMON PROCESS FIELDS ---
         private static Process? _daemonProcess;
         private static StreamWriter? _daemonWriter;
@@ -34,8 +40,10 @@ namespace KakiEQ_WinUI.Services.Audio
         private static TaskCompletionSource<bool>? _daemonReadyTcs;
         private static TaskCompletionSource<string?>? _currentJobTcs;
         private static IProgress<int>? _currentJobProgress;
-        private static string? _currentJobTargetFile;
+        private static string? _currentJobId;
+        private static string? _resolvedPythonExecutable;
 
+        public static string? LastErrorMessage { get; private set; }
         public static event EventHandler<Track>? TrackKaraokeReady;
 
         static KaraokeService()
@@ -50,32 +58,45 @@ namespace KakiEQ_WinUI.Services.Audio
             {
                 lock (DaemonLock)
                 {
-                    if (_daemonProcess != null)
-                    {
-                        try
-                        {
-                            if (!_daemonProcess.HasExited)
-                            {
-                                try { _daemonWriter?.WriteLine("EXIT"); _daemonWriter?.Flush(); } catch { }
-                                if (!_daemonProcess.WaitForExit(350))
-                                {
-                                    _daemonProcess.Kill(entireProcessTree: true);
-                                }
-                            }
-                        }
-                        catch { }
-                        finally
-                        {
-                            try { _daemonWriter?.Dispose(); } catch { }
-                            try { _daemonProcess.Dispose(); } catch { }
-                            _daemonWriter = null;
-                            _daemonProcess = null;
-                        }
-                    }
+                    ShutdownDaemonLocked(graceful: true);
                 }
                 _currentJobTcs?.TrySetCanceled();
             }
             catch { }
+        }
+
+        private static void ShutdownDaemonLocked(bool graceful)
+        {
+            if (_daemonProcess != null)
+            {
+                try
+                {
+                    if (!_daemonProcess.HasExited)
+                    {
+                        if (graceful)
+                        {
+                            try { _daemonWriter?.WriteLine("EXIT"); _daemonWriter?.Flush(); } catch { }
+                            if (!_daemonProcess.WaitForExit(350))
+                            {
+                                _daemonProcess.Kill(entireProcessTree: true);
+                            }
+                        }
+                        else
+                        {
+                            _daemonProcess.Kill(entireProcessTree: true);
+                        }
+                    }
+                }
+                catch { }
+                finally
+                {
+                    try { _daemonWriter?.Dispose(); } catch { }
+                    try { _daemonProcess.Dispose(); } catch { }
+                    _daemonWriter = null;
+                    _daemonProcess = null;
+                }
+            }
+            _daemonReadyTcs = null;
         }
 
         public static void Initialize()
@@ -163,43 +184,107 @@ namespace KakiEQ_WinUI.Services.Audio
             return localScript;
         }
 
+        private static string ResolvePythonExecutable()
+        {
+            if (!string.IsNullOrEmpty(_resolvedPythonExecutable))
+                return _resolvedPythonExecutable;
+
+            var candidates = new List<string> { "python" };
+
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string winAppsPython = Path.Combine(localAppData, "Microsoft", "WindowsApps", "python.exe");
+            if (File.Exists(winAppsPython)) candidates.Add(winAppsPython);
+
+            try
+            {
+                string programsPyDir = Path.Combine(localAppData, "Programs", "Python");
+                if (Directory.Exists(programsPyDir))
+                {
+                    foreach (string dir in Directory.GetDirectories(programsPyDir, "Python*").OrderByDescending(d => d))
+                    {
+                        string exe = Path.Combine(dir, "python.exe");
+                        if (File.Exists(exe)) candidates.Add(exe);
+                    }
+                }
+            }
+            catch { }
+
+            foreach (string candidate in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = candidate,
+                        Arguments = "-c \"import torch, onnxruntime, julius, numpy\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true
+                    };
+                    using var testProc = Process.Start(psi);
+                    if (testProc != null && testProc.WaitForExit(12000) && testProc.ExitCode == 0)
+                    {
+                        _resolvedPythonExecutable = candidate;
+                        return candidate;
+                    }
+                }
+                catch { }
+            }
+
+            return "python";
+        }
+
+        private static ProcessStartInfo BuildPythonStartInfo(string pythonExe, string arguments, bool redirectInput)
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = pythonExe,
+                Arguments = arguments,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = redirectInput,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardOutputEncoding = Utf8NoBom,
+                StandardErrorEncoding = Utf8NoBom
+            };
+            if (redirectInput)
+            {
+                psi.StandardInputEncoding = Utf8NoBom;
+            }
+            psi.Environment["PYTHONIOENCODING"] = "utf-8";
+            psi.Environment["PYTHONUTF8"] = "1";
+            return psi;
+        }
+
         // --- DAEMON LIFECYCLE ---
         private static async Task<bool> EnsureDaemonRunningAsync()
         {
             lock (DaemonLock)
             {
-                if (_daemonProcess != null && !_daemonProcess.HasExited)
+                if (_daemonProcess != null && !_daemonProcess.HasExited && _daemonReadyTcs?.Task.IsCompletedSuccessfully == true && _daemonReadyTcs.Task.Result)
                 {
                     return true;
                 }
+                ShutdownDaemonLocked(graceful: false);
             }
 
             string scriptPath = GetScriptPath();
             if (!File.Exists(scriptPath))
             {
+                LastErrorMessage = $"No se encontró el script de IA en {scriptPath}";
                 Debug.WriteLine($"[KaraokeService] Daemon script not found at {scriptPath}");
                 return false;
             }
 
-            _daemonReadyTcs = new TaskCompletionSource<bool>();
+            var readyTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            string pythonExe = await Task.Run(ResolvePythonExecutable);
 
             try
             {
-                var psi = new ProcessStartInfo
-                {
-                    FileName = "python",
-                    Arguments = $"-u \"{scriptPath}\"",
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                    RedirectStandardInput = true,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8
-                };
-
-                var proc = new Process { StartInfo = psi };
-
-                var percentRegex = new Regex(@"PROGRESS:(\d+)", RegexOptions.Compiled);
+                var psi = BuildPythonStartInfo(pythonExe, $"-u \"{scriptPath}\"", redirectInput: true);
+                var proc = new Process { StartInfo = psi, EnableRaisingEvents = true };
 
                 proc.OutputDataReceived += (s, e) =>
                 {
@@ -208,29 +293,66 @@ namespace KakiEQ_WinUI.Services.Audio
                     if (e.Data.Contains("DAEMON_READY"))
                     {
                         Debug.WriteLine("[KaraokeService] Persistent AI Daemon is WARM and READY!");
-                        _daemonReadyTcs?.TrySetResult(true);
+                        readyTcs.TrySetResult(true);
                         return;
                     }
 
-                    var match = percentRegex.Match(e.Data);
-                    if (match.Success && int.TryParse(match.Groups[1].Value, out int pct))
+                    var jobPctMatch = PercentWithJobRegex.Match(e.Data);
+                    if (jobPctMatch.Success)
                     {
-                        _currentJobProgress?.Report(Math.Clamp(pct, 1, 99));
+                        string msgJobId = jobPctMatch.Groups[1].Value;
+                        if (msgJobId == _currentJobId && int.TryParse(jobPctMatch.Groups[2].Value, out int pct))
+                        {
+                            _currentJobProgress?.Report(Math.Clamp(pct, 1, 99));
+                        }
+                        return;
+                    }
+
+                    var legacyPctMatch = PercentLegacyRegex.Match(e.Data);
+                    if (legacyPctMatch.Success && int.TryParse(legacyPctMatch.Groups[1].Value, out int legacyPct))
+                    {
+                        _currentJobProgress?.Report(Math.Clamp(legacyPct, 1, 99));
                         return;
                     }
 
                     if (e.Data.StartsWith("SUCCESS\t"))
                     {
-                        string outPath = e.Data.Substring(8).Trim();
-                        _currentJobProgress?.Report(100);
-                        _currentJobTcs?.TrySetResult(outPath);
+                        string[] parts = e.Data.Substring(8).Split('\t');
+                        if (parts.Length >= 2)
+                        {
+                            string msgJobId = parts[0].Trim();
+                            string outPath = parts[1].Trim();
+                            if (msgJobId == _currentJobId)
+                            {
+                                _currentJobProgress?.Report(100);
+                                _currentJobTcs?.TrySetResult(outPath);
+                            }
+                        }
+                        else
+                        {
+                            string outPath = parts[0].Trim();
+                            _currentJobProgress?.Report(100);
+                            _currentJobTcs?.TrySetResult(outPath);
+                        }
                         return;
                     }
 
                     if (e.Data.StartsWith("ERROR\t"))
                     {
-                        Debug.WriteLine($"[KaraokeDaemon Error] {e.Data}");
-                        _currentJobTcs?.TrySetResult(null);
+                        string[] parts = e.Data.Substring(6).Split('\t', 2);
+                        if (parts.Length == 2 && parts[0].Trim() == _currentJobId)
+                        {
+                            LastErrorMessage = parts[1].Trim();
+                            Debug.WriteLine($"[KaraokeDaemon Error] {LastErrorMessage}");
+                            _currentJobTcs?.TrySetResult(null);
+                        }
+                        else
+                        {
+                            LastErrorMessage = parts[0].Trim();
+                            Debug.WriteLine($"[KaraokeDaemon Error] {e.Data}");
+                            readyTcs.TrySetResult(false);
+                            _currentJobTcs?.TrySetResult(null);
+                        }
                         return;
                     }
                 };
@@ -243,6 +365,21 @@ namespace KakiEQ_WinUI.Services.Audio
                     }
                 };
 
+                proc.Exited += (s, e) =>
+                {
+                    readyTcs.TrySetResult(false);
+                    _currentJobTcs?.TrySetResult(null);
+                    lock (DaemonLock)
+                    {
+                        if (ReferenceEquals(_daemonProcess, proc))
+                        {
+                            _daemonWriter = null;
+                            _daemonProcess = null;
+                            _daemonReadyTcs = null;
+                        }
+                    }
+                };
+
                 proc.Start();
                 try { proc.PriorityClass = ProcessPriorityClass.BelowNormal; } catch { }
                 proc.BeginOutputReadLine();
@@ -250,54 +387,73 @@ namespace KakiEQ_WinUI.Services.Audio
 
                 lock (DaemonLock)
                 {
+                    _daemonReadyTcs = readyTcs;
                     _daemonProcess = proc;
                     _daemonWriter = proc.StandardInput;
                 }
 
-                // Wait up to 15 seconds for daemon to warm up
-                var completedTask = await Task.WhenAny(_daemonReadyTcs.Task, Task.Delay(15000));
-                return completedTask == _daemonReadyTcs.Task && _daemonReadyTcs.Task.Result;
+                // Wait up to 60s on first warmup (handles cold import + optional 28MB ONNX download)
+                var completedTask = await Task.WhenAny(readyTcs.Task, Task.Delay(60000));
+                bool isReady = completedTask == readyTcs.Task && readyTcs.Task.Result;
+                if (!isReady)
+                {
+                    lock (DaemonLock)
+                    {
+                        ShutdownDaemonLocked(graceful: false);
+                    }
+                }
+                return isReady;
             }
             catch (Exception ex)
             {
+                LastErrorMessage = ex.Message;
                 Debug.WriteLine($"[KaraokeService] Daemon start failed: {ex.Message}");
+                lock (DaemonLock)
+                {
+                    ShutdownDaemonLocked(graceful: false);
+                }
                 return false;
             }
         }
 
         // Single execution fallback if daemon is unavailable
         private static async Task<string?> SeparateTrackFallbackAsync(
-            Track track,
+            string inputAudioPath,
             string targetKinstPath,
             IProgress<int>? progress,
             CancellationToken ct)
         {
             string scriptPath = GetScriptPath();
+            string pythonExe = ResolvePythonExecutable();
+
             return await Task.Run(() =>
             {
                 Process? proc = null;
                 try
                 {
-                    var psi = new ProcessStartInfo
-                    {
-                        FileName = "python",
-                        Arguments = $"\"{scriptPath}\" \"{track.FilePath}\" \"{targetKinstPath}\"",
-                        UseShellExecute = false,
-                        CreateNoWindow = true,
-                        RedirectStandardOutput = true,
-                        RedirectStandardError = true
-                    };
-
+                    var psi = BuildPythonStartInfo(pythonExe, $"\"{scriptPath}\" \"{inputAudioPath}\" \"{targetKinstPath}\"", redirectInput: false);
                     proc = new Process { StartInfo = psi };
-                    var percentRegex = new Regex(@"PROGRESS:(\d+)", RegexOptions.Compiled);
 
                     proc.OutputDataReceived += (s, e) =>
                     {
                         if (string.IsNullOrEmpty(e.Data)) return;
-                        var m = percentRegex.Match(e.Data);
+                        var m = PercentLegacyRegex.Match(e.Data);
                         if (m.Success && int.TryParse(m.Groups[1].Value, out int pct))
                         {
                             progress?.Report(Math.Clamp(pct, 1, 99));
+                        }
+                        else if (e.Data.StartsWith("ERROR\t"))
+                        {
+                            LastErrorMessage = e.Data.Substring(6).Trim();
+                            Debug.WriteLine($"[KaraokeFallback Error] {LastErrorMessage}");
+                        }
+                    };
+
+                    proc.ErrorDataReceived += (s, e) =>
+                    {
+                        if (!string.IsNullOrEmpty(e.Data))
+                        {
+                            Debug.WriteLine($"[KaraokeFallback Stderr] {e.Data}");
                         }
                     };
 
@@ -306,7 +462,7 @@ namespace KakiEQ_WinUI.Services.Audio
                     proc.BeginOutputReadLine();
                     proc.BeginErrorReadLine();
 
-                    while (!proc.WaitForExit(500))
+                    while (!proc.WaitForExit(350))
                     {
                         if (ct.IsCancellationRequested)
                         {
@@ -321,8 +477,9 @@ namespace KakiEQ_WinUI.Services.Audio
                     }
                     return null;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    LastErrorMessage = ex.Message;
                     return null;
                 }
                 finally
@@ -352,26 +509,60 @@ namespace KakiEQ_WinUI.Services.Audio
 
             string key = GetTrackKey(track);
             string targetKinstPath = Path.Combine(CacheDirectory, $"{key}.kinst");
-            statusCallback?.Invoke("Aislando instrumental con IA ultrarrápida (DirectML GPU)...");
+            LastErrorMessage = null;
 
             await JobSerializationLock.WaitAsync(cancellationToken);
+            string? tempDecodedWav = null;
             try
             {
+                string jobId = Guid.NewGuid().ToString("N");
+                string daemonInputPath = track.FilePath;
+
+                // Pre-decode ANY audio format (WAV/MP3/M4A/ALAC/OPUS/OGG/WMA/WV/APE/WEBM/MKA/FLAC)
+                // into a clean 44.1 kHz 16-bit Stereo PCM WAV at a pure ASCII path via BASS+Plugins/MF/FFmpeg.
+                statusCallback?.Invoke("Preparando audio para IA...");
+                progress?.Report(2);
+
+                string candidateTempWav = Path.Combine(Path.GetTempPath(), $"KakiEQ_Karaoke_{jobId}.wav");
+                bool preDecoded = await Task.Run(
+                    () => AudioFormatHelper.DecodeToKaraokeStereoWav(track.FilePath, candidateTempWav, cancellationToken),
+                    cancellationToken);
+
+                if (preDecoded && File.Exists(candidateTempWav))
+                {
+                    tempDecodedWav = candidateTempWav;
+                    daemonInputPath = candidateTempWav;
+                }
+
+                statusCallback?.Invoke("Aislando instrumental con IA ultrarrápida (DirectML GPU)...");
                 bool daemonReady = await EnsureDaemonRunningAsync();
 
                 string? resultPath = null;
+                bool daemonFailedBeforeError = false;
                 if (daemonReady && _daemonWriter != null)
                 {
                     var jobTcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
                     lock (DaemonLock)
                     {
+                        _currentJobId = jobId;
                         _currentJobProgress = progress;
                         _currentJobTcs = jobTcs;
-                        _currentJobTargetFile = targetKinstPath;
-                        _daemonWriter.WriteLine($"PROCESS\t{track.FilePath}\t{targetKinstPath}");
+                        _daemonWriter.WriteLine($"PROCESS\t{jobId}\t{daemonInputPath}\t{targetKinstPath}");
+                        _daemonWriter.Flush();
                     }
 
-                    using (cancellationToken.Register(() => jobTcs.TrySetCanceled()))
+                    using (cancellationToken.Register(() =>
+                    {
+                        jobTcs.TrySetCanceled();
+                        // Immediately stop abandoned GPU separation so next track does not wait behind stale work
+                        lock (DaemonLock)
+                        {
+                            if (_currentJobId == jobId)
+                            {
+                                ShutdownDaemonLocked(graceful: false);
+                            }
+                        }
+                    }))
                     {
                         try
                         {
@@ -385,21 +576,33 @@ namespace KakiEQ_WinUI.Services.Audio
                         {
                             lock (DaemonLock)
                             {
-                                _currentJobProgress = null;
-                                if (ReferenceEquals(_currentJobTcs, jobTcs))
+                                if (_currentJobId == jobId)
                                 {
-                                    _currentJobTcs = null;
+                                    _currentJobId = null;
+                                    _currentJobProgress = null;
+                                    if (ReferenceEquals(_currentJobTcs, jobTcs))
+                                    {
+                                        _currentJobTcs = null;
+                                    }
                                 }
-                                _currentJobTargetFile = null;
                             }
                         }
                     }
+
+                    if (string.IsNullOrEmpty(resultPath) && string.IsNullOrEmpty(LastErrorMessage))
+                    {
+                        daemonFailedBeforeError = true;
+                    }
+                }
+                else
+                {
+                    daemonFailedBeforeError = true;
                 }
 
-                // Fallback if daemon timed out or failed
-                if (string.IsNullOrEmpty(resultPath) || !File.Exists(resultPath))
+                // Fallback to one-shot Python process only if daemon itself failed to start or crashed unexpectedly
+                if (daemonFailedBeforeError && (string.IsNullOrEmpty(resultPath) || !File.Exists(resultPath)))
                 {
-                    resultPath = await SeparateTrackFallbackAsync(track, targetKinstPath, progress, cancellationToken);
+                    resultPath = await SeparateTrackFallbackAsync(daemonInputPath, targetKinstPath, progress, cancellationToken);
                 }
 
                 if (!string.IsNullOrEmpty(resultPath) && File.Exists(resultPath))
@@ -414,6 +617,10 @@ namespace KakiEQ_WinUI.Services.Audio
             }
             finally
             {
+                if (!string.IsNullOrEmpty(tempDecodedWav))
+                {
+                    try { if (File.Exists(tempDecodedWav)) File.Delete(tempDecodedWav); } catch { }
+                }
                 JobSerializationLock.Release();
             }
         }
@@ -441,7 +648,7 @@ namespace KakiEQ_WinUI.Services.Audio
         public static void EnqueueTracksForPreload(IEnumerable<Track>? tracks)
         {
             // Keep AI stem separation strictly on-demand so large libraries never trigger
-            // ribuan/thousands of heavy Python/Demucs background runs after startup.
+            // thousands of heavy Python/Demucs background runs after startup.
             _ = tracks;
         }
 

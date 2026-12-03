@@ -127,11 +127,14 @@ namespace KakiEQ_WinUI.Helpers
                 bool isVorbisOrOgg = isFlac || tfile is TagLib.Ogg.File ||
                                      (!string.IsNullOrEmpty(tfile.Name) && 
                                       (tfile.Name.EndsWith(".ogg", StringComparison.OrdinalIgnoreCase) || 
+                                       tfile.Name.EndsWith(".oga", StringComparison.OrdinalIgnoreCase) ||
                                        tfile.Name.EndsWith(".opus", StringComparison.OrdinalIgnoreCase)));
 
                 bool isAppleMp4 = tfile is TagLib.Mpeg4.File ||
                                   (!string.IsNullOrEmpty(tfile.Name) && 
                                    (tfile.Name.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase) || 
+                                    tfile.Name.EndsWith(".m4b", StringComparison.OrdinalIgnoreCase) ||
+                                    tfile.Name.EndsWith(".alac", StringComparison.OrdinalIgnoreCase) ||
                                     tfile.Name.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase) || 
                                     tfile.Name.EndsWith(".aac", StringComparison.OrdinalIgnoreCase)));
 

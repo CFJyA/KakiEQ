@@ -92,6 +92,7 @@ namespace KakiEQ_WinUI.Services.Audio
         private volatile bool _exclusiveEndSignaled = false;
         private int _exclusiveSrcRate = 48000;
         private int _exclusiveSrcChannels = 2;
+        private int _exclusiveStreamChannels = 2;
 
         // Precomputed 1024-pt Radix-2 FFT tables for Exclusive mode spectrum analysis
         private static readonly int[] FftBitRev1024 = BuildBitRev(1024);
@@ -321,6 +322,8 @@ namespace KakiEQ_WinUI.Services.Audio
                 Bass.Init();
             }
 
+            Helpers.AudioFormatHelper.EnsureBassPluginsLoaded();
+
             _equalizer = new BassEqualizer();
             _multiOutput = new MultiOutputDeviceService(_equalizer);
             _systemAudioRouting = new SystemAudioRoutingService(_multiOutput);
@@ -449,7 +452,7 @@ namespace KakiEQ_WinUI.Services.Audio
             int dec = 0;
             try
             {
-                dec = Bass.CreateStream(filePath, 0, 0, BassFlags.Decode | BassFlags.Float);
+                dec = Helpers.AudioFormatHelper.CreateBassStream(filePath, decodeOnly: true, preferFloat: true);
                 if (dec != 0 && Bass.ChannelGetInfo(dec, out var info))
                 {
                     int sr = Math.Max(8000, info.Frequency);
@@ -913,18 +916,12 @@ namespace KakiEQ_WinUI.Services.Audio
 
         private int CreateBassAudioStream(string filePath, bool decodeOnly)
         {
-            BassFlags flags = BassFlags.Float | (decodeOnly ? BassFlags.Decode : BassFlags.Default);
-            int s = Bass.CreateStream(filePath, 0, 0, flags);
+            int s = Helpers.AudioFormatHelper.CreateBassStream(filePath, decodeOnly, preferFloat: true);
             if (s == 0 && !decodeOnly && Bass.LastError == Errors.Init)
             {
                 _initializedPrimaryDevices.Clear();
                 EnsurePrimaryPhysicalDeviceActive();
-                s = Bass.CreateStream(filePath, 0, 0, flags);
-            }
-            if (s == 0)
-            {
-                BassFlags fallback = decodeOnly ? BassFlags.Decode : BassFlags.Default;
-                s = Bass.CreateStream(filePath, 0, 0, fallback);
+                s = Helpers.AudioFormatHelper.CreateBassStream(filePath, decodeOnly, preferFloat: true);
             }
             return s;
         }
@@ -1037,12 +1034,15 @@ namespace KakiEQ_WinUI.Services.Audio
         {
             int srcRate = 48000;
             int srcCh = 2;
+            int streamCh = 2;
             if (streamHandle != 0 && Bass.ChannelGetInfo(streamHandle, out var info))
             {
                 srcRate = Math.Max(8000, info.Frequency);
+                streamCh = Math.Max(1, info.Channels);
                 srcCh = Math.Clamp(info.Channels, 1, 2);
             }
 
+            _exclusiveStreamChannels = streamCh;
             bool formatChanged = _exclusiveOut == null || _exclusiveProvider == null ||
                                  _exclusiveSrcRate != srcRate || _exclusiveSrcChannels != srcCh;
 
@@ -1935,16 +1935,18 @@ namespace KakiEQ_WinUI.Services.Audio
 
                 int srcRate = _engine._exclusiveSrcRate;
                 int srcCh = _engine._exclusiveSrcChannels;
+                int streamCh = Math.Max(1, _engine._exclusiveStreamChannels);
                 int outRate = _format.SampleRate;
                 int srcFrames = outRate == srcRate
                     ? outFrames
                     : Math.Max(1, (int)Math.Ceiling(outFrames * ((double)srcRate / outRate)) + 1);
 
                 int srcSampleCount = srcFrames * srcCh;
-                if (_mixBuf.Length < srcSampleCount) _mixBuf = new float[srcSampleCount];
+                int rawSampleCount = srcFrames * streamCh;
+                if (_mixBuf.Length < Math.Max(srcSampleCount, rawSampleCount)) _mixBuf = new float[Math.Max(srcSampleCount, rawSampleCount)];
                 if (_oldBuf.Length < srcSampleCount) _oldBuf = new float[srcSampleCount];
 
-                Array.Clear(_mixBuf, 0, srcSampleCount);
+                Array.Clear(_mixBuf, 0, Math.Max(srcSampleCount, rawSampleCount));
 
                 bool hitEnd = false;
                 lock (_engine._lock)
@@ -1956,14 +1958,33 @@ namespace KakiEQ_WinUI.Services.Audio
 
                     if (mainStream != 0)
                     {
-                        int bytesWanted = srcSampleCount * sizeof(float);
+                        int bytesWanted = rawSampleCount * sizeof(float);
                         int read = Bass.ChannelGetData(mainStream, _mixBuf, bytesWanted);
                         if (read > 0)
                         {
                             int samplesGot = read / sizeof(float);
-                            for (int i = 0; i < samplesGot; i++)
+                            if (streamCh > 2)
                             {
-                                _mixBuf[i] *= mainGain;
+                                int framesGot = samplesGot / streamCh;
+                                float norm = streamCh >= 5 ? 0.72f : 0.85f;
+                                for (int f = 0; f < framesGot; f++)
+                                {
+                                    int b = f * streamCh;
+                                    float fl = _mixBuf[b];
+                                    float fr = _mixBuf[b + 1];
+                                    float c = streamCh >= 3 ? _mixBuf[b + 2] * 0.7071f : 0f;
+                                    float sl = streamCh >= 5 ? _mixBuf[b + 4] * 0.5f : 0f;
+                                    float sr = streamCh >= 6 ? _mixBuf[b + 5] * 0.5f : sl;
+                                    _mixBuf[f * 2] = Math.Clamp((fl + c + sl) * norm, -1f, 1f) * mainGain;
+                                    _mixBuf[f * 2 + 1] = Math.Clamp((fr + c + sr) * norm, -1f, 1f) * mainGain;
+                                }
+                            }
+                            else
+                            {
+                                for (int i = 0; i < samplesGot; i++)
+                                {
+                                    _mixBuf[i] *= mainGain;
+                                }
                             }
                         }
                         else if (fadingStream == 0)
@@ -1974,14 +1995,40 @@ namespace KakiEQ_WinUI.Services.Audio
 
                     if (fadingStream != 0 && oldGain > 0.0001f)
                     {
-                        int bytesWanted = srcSampleCount * sizeof(float);
+                        int fadeCh = srcCh;
+                        if (Bass.ChannelGetInfo(fadingStream, out var fInfo) && fInfo.Channels > 0)
+                        {
+                            fadeCh = fInfo.Channels;
+                        }
+                        int fadeRawNeeded = srcFrames * fadeCh;
+                        if (_oldBuf.Length < fadeRawNeeded) _oldBuf = new float[fadeRawNeeded];
+                        int bytesWanted = fadeRawNeeded * sizeof(float);
                         int readOld = Bass.ChannelGetData(fadingStream, _oldBuf, bytesWanted);
                         if (readOld > 0)
                         {
-                            int samplesOld = Math.Min(srcSampleCount, readOld / sizeof(float));
-                            for (int i = 0; i < samplesOld; i++)
+                            int framesOld = Math.Min(srcFrames, (readOld / sizeof(float)) / fadeCh);
+                            if (fadeCh > 2 && srcCh == 2)
                             {
-                                _mixBuf[i] += _oldBuf[i] * oldGain;
+                                float norm = fadeCh >= 5 ? 0.72f : 0.85f;
+                                for (int f = 0; f < framesOld; f++)
+                                {
+                                    int b = f * fadeCh;
+                                    float fl = _oldBuf[b];
+                                    float fr = _oldBuf[b + 1];
+                                    float c = fadeCh >= 3 ? _oldBuf[b + 2] * 0.7071f : 0f;
+                                    float sl = fadeCh >= 5 ? _oldBuf[b + 4] * 0.5f : 0f;
+                                    float sr = fadeCh >= 6 ? _oldBuf[b + 5] * 0.5f : sl;
+                                    _mixBuf[f * 2] += Math.Clamp((fl + c + sl) * norm, -1f, 1f) * oldGain;
+                                    _mixBuf[f * 2 + 1] += Math.Clamp((fr + c + sr) * norm, -1f, 1f) * oldGain;
+                                }
+                            }
+                            else
+                            {
+                                int samplesOld = Math.Min(srcSampleCount, readOld / sizeof(float));
+                                for (int i = 0; i < samplesOld; i++)
+                                {
+                                    _mixBuf[i] += _oldBuf[i] * oldGain;
+                                }
                             }
                         }
                     }

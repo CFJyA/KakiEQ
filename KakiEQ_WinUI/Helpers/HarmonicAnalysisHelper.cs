@@ -605,18 +605,19 @@ namespace KakiEQ_WinUI.Helpers
             int stream = 0;
             try
             {
-                stream = Bass.CreateStream(filePath, 0, 0, BassFlags.Decode | BassFlags.Float);
+                AudioFormatHelper.EnsureBassPluginsLoaded();
+                stream = AudioFormatHelper.CreateBassStream(filePath, decodeOnly: true, preferFloat: true);
                 if (stream == 0)
                 {
                     lock (_bassInitLock)
                     {
-                        stream = Bass.CreateStream(filePath, 0, 0, BassFlags.Decode | BassFlags.Float);
+                        stream = AudioFormatHelper.CreateBassStream(filePath, decodeOnly: true, preferFloat: true);
                         if (stream == 0)
                         {
                             int prevDev = Bass.CurrentDevice;
                             Bass.Init(0, 44100, DeviceInitFlags.Default);
                             if (prevDev > 0) Bass.CurrentDevice = prevDev;
-                            stream = Bass.CreateStream(filePath, 0, 0, BassFlags.Decode | BassFlags.Float);
+                            stream = AudioFormatHelper.CreateBassStream(filePath, decodeOnly: true, preferFloat: true);
                         }
                     }
                 }

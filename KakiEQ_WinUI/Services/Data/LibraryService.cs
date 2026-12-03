@@ -17,11 +17,6 @@ namespace KakiEQ_WinUI.Services.Data
         private readonly DatabaseService _dbService;
         private readonly string? _customCoversFolder;
 
-        private static readonly HashSet<string> SupportedAudioExtensions = new(StringComparer.OrdinalIgnoreCase)
-        {
-            ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".wma", ".opus"
-        };
-
         public LibraryService(DatabaseService dbService, string? customCoversFolder = null)
         {
             _dbService = dbService;
@@ -57,7 +52,7 @@ namespace KakiEQ_WinUI.Services.Data
                     foreach (var fi in dirInfo.EnumerateFiles("*", enumOpts))
                     {
                         string ext = fi.Extension;
-                        if (!string.IsNullOrEmpty(ext) && SupportedAudioExtensions.Contains(ext))
+                        if (!string.IsNullOrEmpty(ext) && Helpers.AudioFormatHelper.IsLibraryAudioFile(fi.Name))
                         {
                             result.Add((fi, ext));
                         }
@@ -285,13 +280,26 @@ namespace KakiEQ_WinUI.Services.Data
                                 ? extDot.TrimStart('.').ToUpperInvariant()
                                 : cachedFormat;
 
+                            TimeSpan tagDuration = tfile.Properties.Duration;
                             int bitrate = cachedBitrate > 0 ? cachedBitrate : tfile.Properties.AudioBitrate;
-                            if (bitrate <= 0 && tfile.Properties.Duration.TotalSeconds > 0)
+                            int bits = cachedBits > 0 ? cachedBits : tfile.Properties.BitsPerSample;
+
+                            if (tagDuration <= TimeSpan.Zero || bitrate <= 0 || bits <= 0)
                             {
-                                bitrate = (int)Math.Round((fileLen * 8.0) / (tfile.Properties.Duration.TotalSeconds * 1000.0));
+                                if (Helpers.AudioFormatHelper.TryReadAudioPropertiesFromBass(file, out var bassDur, out int bassBr, out int bassBits, out _))
+                                {
+                                    if (tagDuration <= TimeSpan.Zero && bassDur > TimeSpan.Zero) tagDuration = bassDur;
+                                    if (bitrate <= 0 && bassBr > 0) bitrate = bassBr;
+                                    if (bits <= 0 && bassBits > 0) bits = bassBits;
+                                }
                             }
 
-                            int bits = cachedBits > 0 ? cachedBits : (tfile.Properties.BitsPerSample > 0 ? tfile.Properties.BitsPerSample : 16);
+                            if (bitrate <= 0 && tagDuration.TotalSeconds > 0)
+                            {
+                                bitrate = (int)Math.Round((fileLen * 8.0) / (tagDuration.TotalSeconds * 1000.0));
+                            }
+
+                            if (bits <= 0) bits = 16;
 
                             double? baseDb = cachedBaseDb;
                             if (!baseDb.HasValue)
@@ -315,7 +323,7 @@ namespace KakiEQ_WinUI.Services.Data
                                 AlbumArtist = albumArtist,
                                 Album = albumName,
                                 Genre = string.IsNullOrWhiteSpace(tfile.Tag.FirstGenre) ? "Unknown Genre" : tfile.Tag.FirstGenre,
-                                Duration = tfile.Properties.Duration,
+                                Duration = tagDuration,
                                 TrackNumber = (int)tfile.Tag.Track,
                                 Disc = Helpers.DiscMetadataHelper.GetDiscFromTag(tfile),
                                 Year = (int)tfile.Tag.Year,
@@ -338,6 +346,17 @@ namespace KakiEQ_WinUI.Services.Data
                         catch (Exception ex)
                         {
                             Debug.WriteLine($"[LibraryService] Metadata parse failed for '{fi.Name}': {ex.Message}");
+                            Helpers.AudioFormatHelper.TryReadAudioPropertiesFromBass(file, out var bassDur, out int bassBr, out int bassBits, out _);
+                            string dir = fi.DirectoryName ?? string.Empty;
+                            string? fallbackCover = existing?.CoverImagePath;
+                            if (string.IsNullOrEmpty(fallbackCover))
+                            {
+                                fallbackCover = folderExternalCoverCache.GetOrAdd(dir, _ => Helpers.ImageHelper.FindCoverInDirectory(file));
+                            }
+                            string fallbackExt = !string.IsNullOrEmpty(existing?.AudioFormat)
+                                ? existing.AudioFormat
+                                : extDot.TrimStart('.').ToUpperInvariant();
+
                             results[idx] = new Track
                             {
                                 Id = stableTrackId,
@@ -347,11 +366,17 @@ namespace KakiEQ_WinUI.Services.Data
                                 Album = "Unknown Album",
                                 Genre = "Unknown Genre",
                                 ReleaseType = Helpers.ReleaseTypeHelper.TypeAlbum,
-                                Duration = TimeSpan.Zero,
+                                Duration = bassDur,
                                 DateAdded = existing?.DateAdded ?? DateTime.Now,
-                                CoverImagePath = null,
+                                CoverImagePath = fallbackCover,
                                 PlayCount = existing?.PlayCount ?? 0,
                                 LastPlayed = existing?.LastPlayed,
+                                AudioFormat = fallbackExt,
+                                BitsPerSample = bassBits > 0 ? bassBits : 16,
+                                Bitrate = bassBr > 0 ? bassBr : 0,
+                                BaseDecibels = existing?.BaseDecibels ?? 0.0,
+                                Bpm = existing?.Bpm ?? 0,
+                                CamelotKey = existing?.CamelotKey ?? string.Empty,
                                 FileSize = fileLen,
                                 LastWriteTimeUtcTicks = lastWriteTicks
                             };

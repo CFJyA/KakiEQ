@@ -2170,13 +2170,10 @@ namespace KakiEQ_WinUI.Views
         {
             var picker = new FileOpenPicker();
             picker.SuggestedStartLocation = PickerLocationId.MusicLibrary;
-            picker.FileTypeFilter.Add(".mp3");
-            picker.FileTypeFilter.Add(".flac");
-            picker.FileTypeFilter.Add(".wav");
-            picker.FileTypeFilter.Add(".m4a");
-            picker.FileTypeFilter.Add(".aac");
-            picker.FileTypeFilter.Add(".ogg");
-            picker.FileTypeFilter.Add(".opus");
+            foreach (string ext in Helpers.AudioFormatHelper.GetPickerAudioExtensions())
+            {
+                picker.FileTypeFilter.Add(ext);
+            }
 
             IntPtr hwnd = WindowNative.GetWindowHandle(this);
             InitializeWithWindow.Initialize(picker, hwnd);
@@ -2382,8 +2379,7 @@ namespace KakiEQ_WinUI.Views
 
             try
             {
-                _lrcStream = Bass.CreateStream(_selectedTrack.FilePath, 0, 0, BassFlags.Float);
-                if (_lrcStream == 0) _lrcStream = Bass.CreateStream(_selectedTrack.FilePath, 0, 0, BassFlags.Default);
+                _lrcStream = Helpers.AudioFormatHelper.CreateBassStream(_selectedTrack.FilePath, decodeOnly: false, preferFloat: true);
                 if (_lrcStream != 0)
                 {
                     long totalBytes = Bass.ChannelGetLength(_lrcStream, PositionFlags.Bytes);

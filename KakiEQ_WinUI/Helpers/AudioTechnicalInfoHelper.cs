@@ -39,6 +39,16 @@ namespace KakiEQ_WinUI.Helpers
                 bits = tfile.Properties.BitsPerSample;
                 var duration = tfile.Properties.Duration;
 
+                if (bitrate <= 0 || bits <= 0 || duration <= TimeSpan.Zero)
+                {
+                    if (AudioFormatHelper.TryReadAudioPropertiesFromBass(track.FilePath, out var bassDur, out int bassBr, out int bassBits, out _))
+                    {
+                        if (duration <= TimeSpan.Zero && bassDur > TimeSpan.Zero) duration = bassDur;
+                        if (bitrate <= 0 && bassBr > 0) bitrate = bassBr;
+                        if (bits <= 0 && bassBits > 0) bits = bassBits;
+                    }
+                }
+
                 if (bitrate <= 0)
                 {
                     double durSeconds = duration.TotalSeconds > 0 ? duration.TotalSeconds : track.Duration.TotalSeconds;
@@ -75,6 +85,17 @@ namespace KakiEQ_WinUI.Helpers
                     string ext = Path.GetExtension(track.FilePath).TrimStart('.').ToUpperInvariant();
                     fmt = string.IsNullOrEmpty(ext) ? "AUDIO" : ext;
                 }
+
+                if (AudioFormatHelper.TryReadAudioPropertiesFromBass(track.FilePath, out var bassDur, out int bassBr, out int bassBits, out _))
+                {
+                    if (bitrate <= 0 && bassBr > 0) bitrate = bassBr;
+                    if (bits <= 0 && bassBits > 0) bits = bassBits;
+                    if (track.Duration <= TimeSpan.Zero && bassDur > TimeSpan.Zero)
+                    {
+                        track.Duration = bassDur;
+                    }
+                }
+
                 if (bits <= 0) bits = 16;
                 if (bitrate <= 0) bitrate = 320;
             }

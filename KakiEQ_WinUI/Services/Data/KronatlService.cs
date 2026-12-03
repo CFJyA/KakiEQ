@@ -1067,7 +1067,7 @@ namespace KakiEQ_WinUI.Services.Data
 
                 formatCounts[fmt] = formatCounts.TryGetValue(fmt, out int fc) ? fc + 1 : 1;
 
-                if (bits >= 24 || fmt is "FLAC" or "WAV" or "ALAC" or "AIFF" or "APE" or "WV" or "DSF" or "DFF")
+                if (bits >= 24 || Helpers.AudioFormatHelper.IsLosslessFormat(fmt))
                 {
                     losslessCount++;
                 }

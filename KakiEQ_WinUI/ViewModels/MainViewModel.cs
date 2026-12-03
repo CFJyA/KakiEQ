@@ -566,13 +566,17 @@ namespace KakiEQ_WinUI.ViewModels
 
                         if (!string.IsNullOrEmpty(resultPath) && File.Exists(resultPath))
                         {
-                            if (CurrentTrack?.Id == trackToProcess.Id)
+                            if (IsSameTrackReference(CurrentTrack, trackToProcess))
                             {
                                 bool switched = await _audioEngine.SwitchStreamPreservingPositionAsync(resultPath);
                                 if (switched)
                                 {
                                     IsKaraokeActive = true;
                                     MainWindow.Instance?.ShowToast("✨ ¡Karaoke listo! Calidad de estudio activada.");
+                                }
+                                else
+                                {
+                                    MainWindow.Instance?.ShowToast("Se generó el instrumental, pero no se pudo cambiar el flujo de audio.");
                                 }
                             }
                             else
@@ -582,7 +586,10 @@ namespace KakiEQ_WinUI.ViewModels
                         }
                         else if (!ct.IsCancellationRequested)
                         {
-                            MainWindow.Instance?.ShowToast("No se pudo generar la pista instrumental con IA.");
+                            string reason = !string.IsNullOrWhiteSpace(KaraokeService.LastErrorMessage)
+                                ? $" ({KaraokeService.LastErrorMessage})"
+                                : string.Empty;
+                            MainWindow.Instance?.ShowToast($"No se pudo generar la pista instrumental con IA{reason}.");
                         }
                     });
                 }
@@ -624,7 +631,10 @@ namespace KakiEQ_WinUI.ViewModels
                     }
                     else
                     {
-                        MainWindow.Instance?.ShowToast($"No se pudo generar el Karaoke para '{track.Title}'.");
+                        string reason = !string.IsNullOrWhiteSpace(KaraokeService.LastErrorMessage)
+                            ? $" ({KaraokeService.LastErrorMessage})"
+                            : string.Empty;
+                        MainWindow.Instance?.ShowToast($"No se pudo generar el Karaoke para '{track.Title}'{reason}.");
                     }
                 });
             }

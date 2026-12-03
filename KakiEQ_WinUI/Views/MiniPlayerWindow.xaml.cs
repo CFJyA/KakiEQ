@@ -306,13 +306,8 @@ namespace KakiEQ_WinUI.Views
             {
                 if (Directory.Exists(folderPath))
                 {
-                    var exts = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-                    {
-                        ".mp3", ".flac", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".wma"
-                    };
-
                     var files = Directory.EnumerateFiles(folderPath)
-                        .Where(f => exts.Contains(Path.GetExtension(f)))
+                        .Where(f => Helpers.AudioFormatHelper.IsLibraryAudioFile(f))
                         .OrderBy(f => f, StringComparer.CurrentCultureIgnoreCase)
                         .ToList();
 
@@ -570,14 +565,10 @@ namespace KakiEQ_WinUI.Views
                 var items = await e.DataView.GetStorageItemsAsync();
                 foreach (var item in items)
                 {
-                    if (item is Windows.Storage.StorageFile file)
+                    if (item is Windows.Storage.StorageFile file && Helpers.AudioFormatHelper.IsSupportedAudioFile(file.Path))
                     {
-                        string ext = Path.GetExtension(file.Path).ToLowerInvariant();
-                        if (ext is ".mp3" or ".flac" or ".wav" or ".m4a" or ".aac" or ".ogg" or ".opus" or ".wma")
-                        {
-                            await LoadAndPlayAudioFileAsync(file.Path);
-                            break;
-                        }
+                        await LoadAndPlayAudioFileAsync(file.Path);
+                        break;
                     }
                 }
             }

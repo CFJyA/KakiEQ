@@ -35,9 +35,7 @@ namespace KakiEQ_WinUI
 
         private static bool IsSupportedAudioExtension(string? filePath)
         {
-            if (string.IsNullOrWhiteSpace(filePath)) return false;
-            string ext = Path.GetExtension(filePath).ToLowerInvariant();
-            return ext is ".mp3" or ".flac" or ".wav" or ".m4a" or ".aac" or ".ogg" or ".wma" or ".opus";
+            return Helpers.AudioFormatHelper.IsSupportedAudioFile(filePath);
         }
 
         /// <summary>
@@ -70,14 +68,10 @@ namespace KakiEQ_WinUI
                 for (int i = 1; i < cmdArgs.Length; i++)
                 {
                     string candidate = cmdArgs[i].Trim('"', ' ');
-                    if (File.Exists(candidate))
+                    if (File.Exists(candidate) && IsSupportedAudioExtension(candidate))
                     {
-                        string ext = Path.GetExtension(candidate).ToLowerInvariant();
-                        if (ext is ".mp3" or ".flac" or ".wav" or ".m4a" or ".aac" or ".ogg" or ".wma" or ".opus")
-                        {
-                            audioFilePath = candidate;
-                            break;
-                        }
+                        audioFilePath = candidate;
+                        break;
                     }
                 }
             }

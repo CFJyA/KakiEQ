@@ -12,7 +12,7 @@
   <Identity
     Name="KakiEQ"
     Publisher="CN=CFJyA"
-    Version="2.0.2.0" />
+    Version="2.0.3.0" />
 
   <mp:PhoneIdentity PhoneProductId="4f050539-91ae-4f7f-8aa1-99e0f47ec332" PhonePublisherId="00000000-0000-0000-0000-000000000000"/>
 
@@ -56,13 +56,38 @@
             <uap:DisplayName>Archivo de Audio Kaki EQ</uap:DisplayName>
             <uap:SupportedFileTypes>
               <uap:FileType>.mp3</uap:FileType>
+              <uap:FileType>.mp2</uap:FileType>
+              <uap:FileType>.mp1</uap:FileType>
               <uap:FileType>.flac</uap:FileType>
               <uap:FileType>.wav</uap:FileType>
+              <uap:FileType>.aiff</uap:FileType>
+              <uap:FileType>.aif</uap:FileType>
+              <uap:FileType>.aifc</uap:FileType>
               <uap:FileType>.m4a</uap:FileType>
+              <uap:FileType>.m4b</uap:FileType>
               <uap:FileType>.aac</uap:FileType>
+              <uap:FileType>.alac</uap:FileType>
               <uap:FileType>.ogg</uap:FileType>
+              <uap:FileType>.oga</uap:FileType>
               <uap:FileType>.opus</uap:FileType>
+              <uap:FileType>.spx</uap:FileType>
               <uap:FileType>.wma</uap:FileType>
+              <uap:FileType>.wv</uap:FileType>
+              <uap:FileType>.ape</uap:FileType>
+              <uap:FileType>.mac</uap:FileType>
+              <uap:FileType>.mpc</uap:FileType>
+              <uap:FileType>.tta</uap:FileType>
+              <uap:FileType>.ofr</uap:FileType>
+              <uap:FileType>.ofs</uap:FileType>
+              <uap:FileType>.ac3</uap:FileType>
+              <uap:FileType>.dsf</uap:FileType>
+              <uap:FileType>.dff</uap:FileType>
+              <uap:FileType>.mka</uap:FileType>
+              <uap:FileType>.webm</uap:FileType>
+              <uap:FileType>.caf</uap:FileType>
+              <uap:FileType>.au</uap:FileType>
+              <uap:FileType>.snd</uap:FileType>
+              <uap:FileType>.amr</uap:FileType>
             </uap:SupportedFileTypes>
           </uap:FileTypeAssociation>
         </uap:Extension>
